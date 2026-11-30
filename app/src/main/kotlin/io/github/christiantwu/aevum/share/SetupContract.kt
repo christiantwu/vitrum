@@ -10,7 +10,7 @@ import java.io.File
 /**
  * How Aevum and Vitrum hand each other their setup ("Copy setup from …"). Each app serves its
  * own through [SetupProvider]; the other reads it with [SetupImport]. Only the other Aevum app,
- * signed with the same key, may ask.
+ * signed with the same key or by the author ([SetupTrust]), may ask.
  */
 internal object SetupContract {
     /** Raised when what is served changes in a way an older reader would get wrong. */

@@ -1,7 +1,6 @@
 package io.github.christiantwu.aevum.share
 
 import android.content.Context
-import android.content.pm.PackageManager
 import android.os.Bundle
 import android.util.Log
 import io.github.christiantwu.aevum.Aevum
@@ -30,8 +29,8 @@ object SetupImport {
     private const val TAG = "AevumSetup"
 
     /**
-     * The other Aevum app, if it is installed, signed like this one and able to hand its setup over.
-     * Null for any failure: not installed, a build from before the copy existed, another key.
+     * The other Aevum app, if it is installed, trusted ([SetupTrust]) and able to hand its setup over.
+     * Null for any failure: not installed, a build from before the copy existed, a key not trusted.
      */
     suspend fun find(context: Context): SetupSource? = withContext(Dispatchers.IO) {
         runCatching {
@@ -39,7 +38,7 @@ object SetupImport {
             val sibling = siblingPackage(context.packageName)
             val provider = pm.resolveContentProvider(SetupContract.authority(sibling), 0)
             if (provider == null || provider.packageName != sibling) return@runCatching null
-            if (pm.checkSignatures(context.packageName, sibling) != PackageManager.SIGNATURE_MATCH) return@runCatching null
+            if (!SetupTrust.trusts(pm, context.packageName, sibling)) return@runCatching null
             val description = describe(context, sibling) ?: return@runCatching null
             val label = pm.getApplicationLabel(pm.getApplicationInfo(sibling, 0)).toString()
             SetupSource(sibling, label, description.getBoolean(SetupContract.KEY_FRESH))

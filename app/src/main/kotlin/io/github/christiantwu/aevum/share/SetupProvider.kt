@@ -3,7 +3,6 @@ package io.github.christiantwu.aevum.share
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
-import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
@@ -15,8 +14,9 @@ import java.io.FileNotFoundException
 
 /**
  * Hands this app's setup to the other Aevum app, and to nothing else: every entry point checks that
- * the caller is that app and signed with this app's key. There is no custom permission, so builds
- * signed with different keys still install side by side; they just cannot copy.
+ * the caller is that app and trusted by [SetupTrust]: signed with this app's key, or both apps with
+ * keys of the author's. There is no custom permission, so builds signed with other keys still install
+ * side by side; they just cannot copy.
  *
  * It reads only files and settings, never the app's live stores, so serving it does not start them.
  */
@@ -45,8 +45,8 @@ class SetupProvider : ContentProvider() {
         val pm = context.packageManager
         val sibling = siblingPackage(context.packageName)
         val isSibling = pm.getPackagesForUid(caller)?.contains(sibling) == true
-        if (!isSibling || pm.checkSignatures(Process.myUid(), caller) != PackageManager.SIGNATURE_MATCH) {
-            throw SecurityException("only $sibling, signed like this app, may read its setup")
+        if (!isSibling || !SetupTrust.trustsCaller(pm, Process.myUid(), caller)) {
+            throw SecurityException("only $sibling, signed like this app or by its author, may read its setup")
         }
         return context
     }

@@ -4,9 +4,10 @@ An Android home app in liquid glass: the dock, search, menus, folders and the ap
 that blurs and refracts the wallpaper, with gesture-driven motion throughout.
 Written from scratch in Kotlin and Jetpack Compose. Android 13+. GPL-3.0.
 
+<p align="center"><a href="https://github.com/christiantwu/vitrum/releases/latest"><b>Download the latest APK</b></a></p>
+
 **Status: early.** The home screen is real and editable, hosts widgets, and has an optional feed
-page; predictions beyond simple habit ranking are not built yet. There are no published APKs yet:
-build it from source (below).
+page; predictions beyond simple habit ranking are not built yet.
 
 Vitrum shares its source with Aevum, a sibling home app in Material You that is not published
 here. Both install side by side, and Vitrum can copy Aevum's setup.
@@ -163,7 +164,7 @@ here. Both install side by side, and Vitrum can copy Aevum's setup.
   brightness on the edge, fading to nothing inward, brightest top-left), a faint darker band just
   inside it, and a gloss. The widget picker is the same glass sheet as the launcher, with
   glass-plate cards; lists on both dissolve at the sheet's top edge.
-- **Copying setup from Aevum.** With Aevum installed and signed with the same key, Vitrum offers
+- **Copying setup from Aevum.** With Aevum installed, Vitrum offers
   once on its first run to copy its setup: the home screen and dock, folders, categories, feeds,
   settings and app usage, and the wallpaper when Aevum set the one showing now (it is taken as it
   is, never set again). Home settings offers it again whenever Aevum has a setup, and Aevum can copy
@@ -171,7 +172,8 @@ here. Both install side by side, and Vitrum can copy Aevum's setup.
   in their place ("Widget not copied") to add again, except ones already bound in the same place, so
   copying a setup back where it came from loses none; the sheet says how many widgets a copy would
   remove. Permissions and the choice of home app are each app's own. Each app serves its setup
-  through `share/SetupProvider.kt`, which answers only the other app, signed with the same key.
+  through `share/SetupProvider.kt`, which answers only the other app, signed with the same key or,
+  as the author publishes them, with one of the author's keys (`share/SetupTrust.kt`).
 - **Icon shapes.** Icons are rendered under Vitrum's own mask.
 - **Return-to-icon.** Vitrum answers the system launcher's gesture-navigation contract, so swiping
   home shrinks the app into its icon, or into the folder that holds it.
@@ -211,7 +213,14 @@ The rules of the home screen (what a drop does, how folders and pages tidy thems
 To check the parser against real feeds, download some into a folder and run the tests with
 `AEVUM_FEED_SAMPLES` pointing at it.
 
-## Build and install
+## Install
+
+Download `vitrum-<version>.apk` from the [latest release](https://github.com/christiantwu/vitrum/releases/latest) and open it on the phone
+(Android 13 or newer). Its signing certificate's SHA-256 is
+`D7:1C:2D:FD:43:5C:5B:D8:83:CF:4E:A1:60:78:A3:14:4F:8E:F1:60:75:E4:88:CA:CE:EF:C3:71:16:CA:80:95`.
+Then long-press the home screen, open Home settings and choose "Set Vitrum as the home app".
+
+## Build
 
 Needs JDK 17 or newer and the Android SDK (`local.properties` with `sdk.dir`, or `ANDROID_HOME`).
 
@@ -221,16 +230,15 @@ Needs JDK 17 or newer and the Android SDK (`local.properties` with `sdk.dir`, or
 adb install -r app/build/outputs/apk/glass/release/app-glass-release.apk
 ```
 
-Vitrum is `io.github.christiantwu.vitrum`. Until the project has a release key, release builds are
-signed with the debug key of the machine that builds them. An app updates in place only with the
-key it was installed with, and the copy from Aevum works only between apps signed alike. Never
-uninstall the app to get past a signature error, since its home screen and settings go with it.
+Vitrum is `io.github.christiantwu.vitrum`. A build of your own is signed with your machine's debug
+key, unless a `keystore.properties` beside `settings.gradle.kts` names a key (`storeFile`,
+`storePassword`, `keyAlias`, `keyPassword`). An app updates in place only with the key it was
+installed with, so your build cannot update a published install, or the reverse. Never uninstall
+the app to get past a signature error, since its home screen and settings go with it.
 
 Judge performance on the release build only. Debug builds of Compose apps run several times slower:
 on a Pixel 10 Pro Fold the same drawer scroll missed about 20% of frame deadlines as a debug build
 and under 1% as a release build.
-
-Then long-press the home screen, open Home settings and choose "Set Vitrum as the home app".
 
 ## Contributing
 

@@ -20,6 +20,7 @@ import io.github.christiantwu.aevum.data.HomeStore
 import io.github.christiantwu.aevum.data.WidgetItem
 import io.github.christiantwu.aevum.data.spanX
 import io.github.christiantwu.aevum.data.spanY
+import kotlin.math.floor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -81,6 +82,12 @@ class HomeEditor(private val store: HomeStore, private val scope: CoroutineScope
 
     /** Half the height of an icon's label block: icons sit this far above the centre of their cell. */
     var labelLift = 0f
+
+    /** The size icons are drawn at: with a page's width, it sets how far apart its columns sit. */
+    var iconSize = 0f
+
+    /** A home page's cell width as the dock works it out: its icons sit that far apart when they fit. */
+    var dockCell = 0f
 
     var screenCount: () -> Int = { 1 }
     var showScreen: suspend (Int) -> Unit = {}
@@ -237,7 +244,10 @@ class HomeEditor(private val store: HomeStore, private val scope: CoroutineScope
     // -----------------------------------------------------------------------------------------
 
     private val pageWidth: Float get() = grid.width / pagesPerScreen
-    val cellWidth: Float get() = pageWidth / store.layout.value.columns
+
+    /** The space at each side of a page, beside its outer columns. */
+    private val pageInset: Float get() = pageSideInset(pageWidth, store.layout.value.columns, iconSize)
+    val cellWidth: Float get() = pageCellWidth(pageWidth, store.layout.value.columns, iconSize)
     val cellHeight: Float get() = grid.height / store.layout.value.rows
 
     /** The first page currently on screen. */
@@ -247,7 +257,7 @@ class HomeEditor(private val store: HomeStore, private val scope: CoroutineScope
     fun cellRect(page: Int, col: Int, row: Int, spanX: Int = 1, spanY: Int = 1): Rect? {
         val slot = page - screen * pagesPerScreen
         if (slot !in 0 until pagesPerScreen || grid.isEmpty) return null
-        val left = grid.left + slot * pageWidth + col * cellWidth
+        val left = grid.left + slot * pageWidth + pageInset + col * cellWidth
         val top = grid.top + row * cellHeight
         return Rect(left, top, left + spanX * cellWidth, top + spanY * cellHeight)
     }
@@ -256,8 +266,13 @@ class HomeEditor(private val store: HomeStore, private val scope: CoroutineScope
     fun cellIconCenter(page: Int, col: Int, row: Int): Offset? =
         cellRect(page, col, row)?.center?.let { it.copy(y = it.y - labelLift) }
 
-    fun dockSlotCenter(index: Int, count: Int): Offset =
-        Offset(dock.left + dock.width * (index + 0.5f) / count.coerceAtLeast(1), dock.center.y)
+    /** How far apart [count] icons sit in the dock; they are centred in it. */
+    private fun dockSlot(count: Int): Float = dockSlotWidth(dock.width, count, dockCell, iconSize)
+
+    fun dockSlotCenter(index: Int, count: Int): Offset {
+        val slots = count.coerceAtLeast(1)
+        return Offset(dock.center.x + (index + 0.5f - slots / 2f) * dockSlot(slots), dock.center.y)
+    }
 
     /** Where [id] is drawn in [layout]: its cell, its dock slot, or the folder that holds it. */
     private fun locate(layout: HomeLayout, id: Long): Offset? {
@@ -290,14 +305,15 @@ class HomeEditor(private val store: HomeStore, private val scope: CoroutineScope
         if (s.visual !is DragVisual.Widget && !wide && pointer.y > dock.top && pointer.x in dock.left..dock.right) {
             val others = layout.dock.count { it.id != ignore }
             if (others >= DOCK_CAPACITY) return null
-            val slot = dock.width / (others + 1)
-            return DropTarget.Dock(((icon.x - dock.left) / slot).toInt().coerceIn(0, others))
+            val slot = dockSlot(others + 1)
+            val first = dock.center.x - (others + 1) * slot / 2f
+            return DropTarget.Dock(floor((icon.x - first) / slot).toInt().coerceIn(0, others))
         }
 
         if (grid.isEmpty || !grid.contains(icon)) return null
         val slot = ((icon.x - grid.left) / pageWidth).toInt().coerceIn(0, pagesPerScreen - 1)
         val page = screen * pagesPerScreen + slot
-        val col = ((icon.x - grid.left - slot * pageWidth) / cellWidth).toInt().coerceIn(0, (layout.columns - s.spanX).coerceAtLeast(0))
+        val col = floor((icon.x - grid.left - slot * pageWidth - pageInset) / cellWidth).toInt().coerceIn(0, (layout.columns - s.spanX).coerceAtLeast(0))
         val row = ((icon.y - grid.top) / cellHeight).toInt().coerceIn(0, (layout.rows - s.spanY).coerceAtLeast(0))
 
         val occupant = layout.occupant(page, col, row, ignore)

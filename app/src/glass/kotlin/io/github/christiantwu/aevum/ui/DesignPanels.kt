@@ -2,6 +2,9 @@ package io.github.christiantwu.aevum.ui
 
 import android.content.pm.ShortcutInfo
 import android.graphics.RectF
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -11,6 +14,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,17 +24,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,18 +47,25 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -66,11 +81,14 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
@@ -93,6 +111,9 @@ import io.github.christiantwu.aevum.data.ProfileKind
 import io.github.christiantwu.aevum.data.SpotlightPermissions
 import io.github.christiantwu.aevum.data.SpotlightResults
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 
 // Vitrum's search and app drawer.
 
@@ -555,6 +576,37 @@ internal fun DrawerPanel(
         WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     }
 
+    // Search is a small pill at the bottom that is not there until it is wanted: scrolling down
+    // the list brings it in, scrolling back up puts it away, and it stays while it is in use.
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val pill = remember { PillReveal(scope) }
+    val gridState = rememberLazyGridState()
+    var searching by remember { mutableStateOf(false) }
+    val inUse = rememberUpdatedState(searching || query.isNotEmpty())
+    // A list too short to scroll has no way to call the pill up, so there it is always in.
+    val scrolls by remember(gridState) { derivedStateOf { gridState.canScrollForward || gridState.canScrollBackward } }
+    val pillTravel = with(density) { PillTravel.toPx() }
+    val pillScroll = remember(pill, pillTravel) {
+        object : NestedScrollConnection {
+            // What the list itself moved by, so a pull that is closing the drawer does not count.
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (!inUse.value && consumed.y != 0f) pill.scrollBy(-consumed.y / pillTravel)
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(pill, gridState) {
+        // At rest it is in or out, never part-way.
+        snapshotFlow { inUse.value to gridState.isScrollInProgress }.collect { (used, scrolling) ->
+            if (used) pill.settle(shown = true) else if (!scrolling) pill.settle()
+        }
+    }
+    LaunchedEffect(pill, state) {
+        // Each time the launcher opens, it opens without it.
+        snapshotFlow { state.settled && state.progress <= 0.01f }.collect { closed -> if (closed) pill.hide() }
+    }
+
     val sheetLayer: GraphicsLayerScope.() -> Unit = remember(state, height) {
         {
             val p = state.progress
@@ -607,25 +659,19 @@ internal fun DrawerPanel(
                 .graphicsLayer(sheetLayer),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            DrawerGlassSearchBar(
-                query = query,
-                onQueryChange = onQueryChange,
-                onGo = { filtered?.firstOrNull()?.let { onLaunch(it, firstHit[0]) } },
-                modifier = Modifier
-                    .widthIn(max = 640.dp)
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
-            )
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
-                // Inside the sheet only: apps scroll up under the search bar and fade out there.
+                state = gridState,
+                // Inside the sheet only: apps scroll up to its top edge and fade out there.
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                     .fadeTop(20.dp)
-                    .nestedScroll(connection),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 18.dp, bottom = bottom + 24.dp),
+                    .nestedScroll(connection)
+                    .nestedScroll(pillScroll),
+                // Room under the last row for the search pill, so nothing ends up behind it.
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 24.dp, bottom = bottom + PillGap + PillHeight + 24.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 if (filtered != null) {
@@ -702,61 +748,178 @@ internal fun DrawerPanel(
                 }
             }
         }
+        DrawerSearchPill(
+            // The pill belongs to the sheet: it comes and goes with it.
+            reveal = { if (state.progress <= 0.001f) 0f else if (scrolls) pill.value else 1f },
+            query = query,
+            onQueryChange = onQueryChange,
+            onGo = { filtered?.firstOrNull()?.let { onLaunch(it, firstHit[0]) } },
+            onSearchingChange = { searching = it },
+            modifier = Modifier.graphicsLayer(sheetLayer),
+        )
     }
 }
 
+/** The launcher's search pill: how tall, how wide while it only says what it is, how far clear of the bottom. */
+private val PillHeight = 48.dp
+private val PillWidth = 164.dp
+private val PillGap = 14.dp
+
+/** How far the list scrolls to bring the pill all the way in, or put it all the way out. */
+private val PillTravel = 56.dp
+
+/**
+ * How far in the launcher's search pill is: 0 away, 1 in. The list's scrolling moves it directly,
+ * so it grows and shrinks under the finger, and a spring finishes whichever way it was left.
+ */
+@Stable
+private class PillReveal(private val scope: CoroutineScope) {
+    private val anim = Animatable(0f)
+
+    val value: Float get() = anim.value
+
+    /** The list moved by this [fraction] of the pill's travel: down the list is positive. */
+    fun scrollBy(fraction: Float) {
+        val to = (anim.value + fraction).coerceIn(0f, 1f)
+        if (to != anim.value) scope.launch(start = CoroutineStart.UNDISPATCHED) { anim.snapTo(to) }
+    }
+
+    /** Comes to rest [shown] or not; left alone, whichever it is nearer to. */
+    fun settle(shown: Boolean = anim.value >= 0.5f) {
+        val to = if (shown) 1f else 0f
+        if (anim.value == to && !anim.isRunning) return
+        scope.launch { anim.animateTo(to, spring(dampingRatio = 0.82f, stiffness = 380f)) }
+    }
+
+    fun hide() {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { anim.snapTo(0f) }
+    }
+}
+
+/**
+ * The launcher's search field: a small glass pill, centred at the bottom of the sheet. It grows
+ * out of a dot as [reveal] goes from 0 to 1 (widening, rising and coming up to size, its words
+ * arriving last), and plays that backwards to leave. Tapped, it widens into a full field and rides
+ * up on the keyboard; with the keyboard put away and nothing typed it is the small pill again.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DrawerGlassSearchBar(
+private fun DrawerSearchPill(
+    reveal: () -> Float,
     query: String,
     onQueryChange: (String) -> Unit,
     onGo: () -> Unit,
+    /** Whether the field has the keyboard's attention; the pill stays in while it does. */
+    onSearchingChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    val focus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    var focused by remember { mutableStateOf(false) }
+    val queryNow = rememberUpdatedState(query)
+    val wide by animateFloatAsState(
+        if (focused || query.isNotEmpty()) 1f else 0f,
+        spring(dampingRatio = 0.82f, stiffness = 380f),
+        label = "search pill",
+    )
+    // Read while placing, so the pill follows the keyboard frame for frame and recomposes nothing.
+    val under = WindowInsets.ime.union(WindowInsets.navigationBars)
+    val keyboardUp = WindowInsets.isImeVisible
+    LaunchedEffect(keyboardUp) {
+        if (!keyboardUp && focused && queryNow.value.isEmpty()) focusManager.clearFocus()
+    }
+    val tint = Color.Black.copy(alpha = (0.34f * glassTintScale(LocalAevum.current.prefs.glassClarity)).coerceAtMost(0.85f))
+
+    Box(
         modifier
-            .height(50.dp)
-            .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.24f))
-            .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
-            .padding(start = 18.dp, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        SearchGlyph()
-        Spacer(Modifier.width(12.dp))
-        BasicTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            modifier = Modifier.weight(1f),
-            singleLine = true,
-            textStyle = TextStyle(color = skin.onSurface, fontSize = 17.sp),
-            cursorBrush = SolidColor(skin.onSurface),
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.None,
-                autoCorrectEnabled = false,
-                imeAction = ImeAction.Go,
-            ),
-            keyboardActions = KeyboardActions(onGo = { onGo() }),
-            decorationBox = { field ->
-                Box {
-                    if (query.isEmpty()) Text("Search apps", color = skin.onSurface.copy(alpha = 0.6f), fontSize = 17.sp)
-                    field()
+            .layout { measurable, constraints ->
+                val r = reveal().coerceIn(0f, 1f)
+                val h = PillHeight.roundToPx()
+                val full = minOf(constraints.maxWidth - 32.dp.toPx(), 520.dp.toPx())
+                // Out of a dot: as wide as it is tall at first.
+                val grown = h + (PillWidth.toPx() - h) * smoothstep(0f, 0.8f, r)
+                val w = (grown + (full - grown) * wide).roundToInt().coerceAtLeast(1)
+                val placeable = measurable.measure(Constraints.fixed(w, h))
+                val rise = ((1f - smoothstep(0f, 1f, r)) * 26.dp.toPx()).roundToInt()
+                val bottom = under.getBottom(this) + PillGap.roundToPx()
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    // Parked far above the screen while away, so it can take no touches.
+                    if (r <= 0.001f) placeable.place(0, -100_000)
+                    else placeable.place((constraints.maxWidth - w) / 2, constraints.maxHeight - bottom - h + rise)
                 }
+            }
+            .graphicsLayer {
+                val r = reveal().coerceIn(0f, 1f)
+                alpha = smoothstep(0f, 0.45f, r)
+                val s = 0.72f + 0.28f * smoothstep(0f, 1f, r)
+                scaleX = s
+                scaleY = s
+            }
+            .lensedPlate(shape = { PillShape }, tint = { tint })
+            .clip(PillShape)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                focus.requestFocus()
+                keyboard?.show()
             },
-        )
-        if (query.isNotEmpty()) {
-            Box(
-                Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.14f))
-                    .clickable { onQueryChange("") }
-                    .semantics { contentDescription = "Clear search" },
-                contentAlignment = Alignment.Center,
-            ) {
-                val clearInk = skin.onSurface.copy(alpha = 0.85f)
-                Canvas(Modifier.size(12.dp)) {
-                    drawLine(clearInk, Offset.Zero, Offset(size.width, size.height), 2.dp.toPx(), StrokeCap.Round)
-                    drawLine(clearInk, Offset(size.width, 0f), Offset(0f, size.height), 2.dp.toPx(), StrokeCap.Round)
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier
+                // Never laid out narrower than the resting pill: as it grows it uncovers its words
+                // rather than squeezing them.
+                .layout { measurable, constraints ->
+                    val w = maxOf(constraints.maxWidth, PillWidth.roundToPx())
+                    val placeable = measurable.measure(Constraints.fixed(w, constraints.maxHeight))
+                    layout(constraints.maxWidth, constraints.maxHeight) { placeable.place((constraints.maxWidth - w) / 2, 0) }
+                }
+                .graphicsLayer { alpha = smoothstep(0.45f, 0.95f, reveal()) }
+                .padding(start = 18.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SearchGlyph()
+            Spacer(Modifier.width(10.dp))
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(focus)
+                    .onFocusChanged {
+                        focused = it.isFocused
+                        onSearchingChange(it.isFocused)
+                    },
+                singleLine = true,
+                textStyle = TextStyle(color = skin.onSurface, fontSize = 16.sp),
+                cursorBrush = SolidColor(skin.onSurface),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Go,
+                ),
+                keyboardActions = KeyboardActions(onGo = { onGo() }),
+                decorationBox = { field ->
+                    Box {
+                        if (query.isEmpty()) Text("Search apps", color = skin.onSurface.copy(alpha = 0.72f), fontSize = 16.sp, maxLines = 1, softWrap = false)
+                        field()
+                    }
+                },
+            )
+            if (query.isNotEmpty()) {
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .clickable { onQueryChange("") }
+                        .semantics { contentDescription = "Clear search" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val clearInk = skin.onSurface.copy(alpha = 0.85f)
+                    Canvas(Modifier.size(12.dp)) {
+                        drawLine(clearInk, Offset.Zero, Offset(size.width, size.height), 2.dp.toPx(), StrokeCap.Round)
+                        drawLine(clearInk, Offset(size.width, 0f), Offset(0f, size.height), 2.dp.toPx(), StrokeCap.Round)
+                    }
                 }
             }
         }

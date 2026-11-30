@@ -2,7 +2,7 @@ package io.github.christiantwu.aevum.data
 
 /** The grid a new home screen starts with. The user can change it; see [HomeLayout.resized]. */
 const val GRID_COLUMNS = 4
-const val GRID_ROWS = 5
+const val GRID_ROWS = 7
 const val DOCK_CAPACITY = 5
 
 val GRID_COLUMN_RANGE = 3..6

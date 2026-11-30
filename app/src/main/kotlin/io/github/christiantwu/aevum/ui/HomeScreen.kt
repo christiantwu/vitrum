@@ -242,6 +242,7 @@ fun HomeScreen(
         with(density) {
             editor.edgeWidth = 28.dp.toPx()
             editor.labelLift = 11.dp.toPx()
+            editor.iconSize = env.prefs.iconSize.dp.toPx()
             editor.removeZoneBottom = (statusBar + 76.dp).toPx()
         }
         editor.screenCount = { pager.pageCount - feedPagesNow.value }
@@ -342,6 +343,8 @@ fun HomeScreen(
         // Whether this release has been dealt with: the keyboard is shown as soon as the finger
         // lifts toward open, not when the spring finally comes to rest a second later.
         var releaseHandled = false
+        // How much of the keyboard is up since the finger let go; null while a finger has it.
+        var held: Float? = null
         snapshotFlow { search.progress to search.settled }.collect { (progress, settled) ->
             if (!settled) {
                 if (search.isDragging) releaseHandled = false
@@ -350,7 +353,11 @@ fun HomeScreen(
                     runCatching { focus.requestFocus() }
                     ime.begin()
                 }
-                ime.update(progress)
+                // Under the finger the keyboard follows the reveal. Once let go it only goes on
+                // toward where search is heading: the reveal bounces past rest and back, and the
+                // keyboard must not come up, drop back a little and come up again with it.
+                held = if (search.isDragging) null else settlingKeyboard(held, progress, opening = search.isOpen)
+                ime.update(held ?: progress)
                 if (!search.isDragging && !releaseHandled) {
                     releaseHandled = true
                     // Under control the keyboard rides the spring and is finished at rest;
@@ -359,6 +366,7 @@ fun HomeScreen(
                 }
             } else {
                 releaseHandled = false
+                held = null
                 ime.update(progress)
                 if (progress > 0.5f) {
                     runCatching { focus.requestFocus() }
@@ -846,6 +854,7 @@ fun HomeScreen(
                 editor = editor,
                 openFolderId = openFolder?.id,
                 actions = actions,
+                pagesPerScreen = pagesPerScreen,
                 modifier = Modifier.align(Alignment.BottomCenter),
                 layerBlock = {
                     val d = drawer.progress.coerceIn(0f, 1f)

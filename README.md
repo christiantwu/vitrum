@@ -13,9 +13,11 @@ here. Both install side by side, and Vitrum can copy Aevum's setup.
 
 ## What works
 
-- **Home screen.** A saved grid of pages (4×5 to start; 3–6 columns by 4–8 rows in the long-press
-  sheet, with an icon-size slider) plus a dock of up to five. Shrinking the grid moves anything that
-  no longer fits to the next free space; nothing is dropped. The launcher follows the grid's columns.
+- **Home screen.** A saved grid of pages (4×7 to start; 3–6 columns by 4–8 rows in the long-press
+  sheet, with an icon-size slider) plus a dock of up to five. Icons sit evenly across a page, as far
+  from its edges as from each other, and the dock's sit under the grid's columns. Shrinking the grid
+  moves anything that no longer fits to the next free space; nothing is dropped. The launcher
+  follows the grid's columns.
   Long-press an icon to lift it; drag to move it, hold it at a side edge to turn the page, drop it on
   the bar at the top to remove it. A new screen appears while dragging and empty screens close up
   afterwards (with two pages side by side, a page empties without closing while the other half of
@@ -53,7 +55,8 @@ here. Both install side by side, and Vitrum can copy Aevum's setup.
   wherever the camera is now, and from the middle of the top edge when the camera is not along the
   top. The search field, the suggestions and the keyboard all track the finger, and a spring
   carries on from its release velocity; pulled past fully open, it stretches with rubber-band
-  resistance and settles with a bounce. Behind it the wallpaper stays sharp and in place, darkened
+  resistance and settles with a bounce. The keyboard does not bounce with it: once the finger lets
+  go it only carries on the way search is going. Behind it the wallpaper stays sharp and in place, darkened
   by about a third, and the home screen's icons and widgets fade out. If Android will not hand the
   keyboard over in time (it sometimes drops the request without saying so), the keyboard is shown
   the ordinary way the moment the finger lifts, never left waiting.
@@ -69,7 +72,10 @@ here. Both install side by side, and Vitrum can copy Aevum's setup.
   default browser, with that browser's own search engine (DuckDuckGo only if the browser takes no
   searches). Contacts, files and events are read on the phone and never leave it.
 - **App drawer.** Drag up. The list and the sheet are one gesture: scroll to the top and keep
-  pulling to close. A search field at the top filters it as you type; Go opens the top match. The
+  pulling to close. Search is a small glass pill at the bottom that is not there until it is wanted:
+  it grows out of a dot as the list is scrolled down and shrinks away as it is scrolled back up
+  (a list too short to scroll always has it). Tapped, it widens into a full field that rides up on
+  the keyboard and filters the list as you type; Go opens the top match. The
   sheet is real glass (refracting edge, lit rim, tint) over a pre-blurred copy of the wallpaper, so
   it never needs a live full-screen blur, and it stops just under the status bar so its edge stays in
   view. It slides over the dock and the home screen, which stay where they are, fade out across the
@@ -82,7 +88,8 @@ here. Both install side by side, and Vitrum can copy Aevum's setup.
 - **Categories.** The launcher lists apps A to Z, or (App drawer in Home settings) in category
   folders, as an App Library does: each a glass card showing its first apps, a few across (two on a
   phone, five on an unfolded foldable). Its three large icons open their apps; the cluster of small
-  ones in the last corner zooms the card open into a panel of all its apps, A to Z, that scrolls
+  ones in the last corner zooms the card open into a panel of all its apps, A to Z, that scrolls,
+  off the panel's bottom edge and fading out under its title
   (the card itself grows into the panel, the same surface throughout, so neither end of the zoom
   shows a seam); a long press on the card, or the dots in the open panel, renames, moves or deletes
   it. Deleting only ungroups the apps; apps in none are in "Other". Long-press an app and choose

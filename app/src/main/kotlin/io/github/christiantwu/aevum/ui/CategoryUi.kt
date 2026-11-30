@@ -104,6 +104,7 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.CompositingStrategy
 
 // The launcher's "Categories" arrangement: the headings it is cut into, and the sheet that
 // files an app or renames a category. Both apps share these; their cards are each app's own.
@@ -365,6 +366,9 @@ fun BoxScope.CategoryFolderOverlay(
         val desiredH = with(density) { (88.dp + 104.dp * gridRows).toPx() }
         val targetH = minOf(desiredH, maxCardH, with(density) { 560.dp.toPx() }).coerceAtLeast(with(density) { 220.dp.toPx() })
         val target = Rect((w - targetW) / 2f, (h - targetH) / 2f, (w + targetW) / 2f, (h + targetH) / 2f)
+        // More rows than the card can show: the grid scrolls, out under the title and off the
+        // card's bottom edge.
+        val scrolls = desiredH > targetH
         val fromRect = origin.takeUnless { it.isEmpty } ?: target
         val targetWDp = with(density) { targetW.toDp() }
         val targetHDp = with(density) { targetH.toDp() }
@@ -439,7 +443,7 @@ fun BoxScope.CategoryFolderOverlay(
                         scaleY = s
                         alpha = contentSwap(p)
                     }
-                    .padding(top = 20.dp, bottom = 14.dp),
+                    .padding(top = 20.dp),
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp),
@@ -475,11 +479,21 @@ fun BoxScope.CategoryFolderOverlay(
                         }
                     }
                 }
-                Spacer(Modifier.height(14.dp))
+                // The grid runs to the card's bottom edge, which cuts it off: the room under the
+                // last row and over the first is the grid's own, and scrolls with it. Icons that
+                // scroll up under the title fade out across that room instead of being cut on a
+                // line.
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .then(
+                            // Its own layer, so the fade thins the icons and not the plate under them.
+                            if (scrolls) Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.fadeTop(GridEdge)
+                            else Modifier,
+                        ),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = GridEdge, bottom = GridEdge),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     items(sorted, key = { it.key }, contentType = { "app" }) { app ->
@@ -498,6 +512,9 @@ fun BoxScope.CategoryFolderOverlay(
         }
     }
 }
+
+/** The room over the open category's first row and under its last; the height of the fade at its top. */
+private val GridEdge = 20.dp
 
 /** A category card's corners, the open plate's too: one shape, so the zoom has no seam. */
 internal val CategoryCardShape = RoundedCornerShape(28.dp)

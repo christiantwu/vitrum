@@ -228,7 +228,10 @@ private fun PageGrid(
 ) {
     BoxWithConstraints(modifier) {
         val density = LocalDensity.current
-        val cellW = constraints.maxWidth / layout.columns
+        // Icons sit as far from the page's edges as from each other (see pageSideInset).
+        val iconPx = with(density) { LocalIconSize.current.toPx() }
+        val inset = pageSideInset(constraints.maxWidth.toFloat(), layout.columns, iconPx).roundToInt()
+        val cellW = (constraints.maxWidth - 2 * inset) / layout.columns
         val cellH = constraints.maxHeight / layout.rows
         val cellWidth = with(density) { cellW.toDp() }
         val cellHeight = with(density) { cellH.toDp() }
@@ -241,7 +244,7 @@ private fun PageGrid(
             val wide = spanX > 1 || spanY > 1
             Box(
                 Modifier
-                    .offset { IntOffset(target.col * cellW, target.row * cellH) }
+                    .offset { IntOffset(inset + target.col * cellW, target.row * cellH) }
                     .size(cellWidth * spanX, cellHeight * spanY)
                     .padding(horizontal = if (wide) 6.dp else 10.dp, vertical = if (wide) 6.dp else 14.dp)
                     .clip(RoundedCornerShape(26.dp))
@@ -256,7 +259,7 @@ private fun PageGrid(
                     // Widgets sit at their quarter-cell rectangle; everything else fills its cells.
                     val q = placed.quarterRect()
                     val offset by animateIntOffsetAsState(
-                        if (q != null) IntOffset(q.x * cellW / QUARTERS, q.y * cellH / QUARTERS) else IntOffset(placed.col * cellW, placed.row * cellH),
+                        if (q != null) IntOffset(inset + q.x * cellW / QUARTERS, q.y * cellH / QUARTERS) else IntOffset(inset + placed.col * cellW, placed.row * cellH),
                         PlacementSpring,
                         label = "cell",
                     )
@@ -637,6 +640,16 @@ private fun LargeFolderGrid(apps: List<AppEntry>, page: Int, width: Dp, height: 
 // Dock
 // ---------------------------------------------------------------------------------------------
 
+/** One home page's width between the system bars, in pixels: what its columns are set across. */
+@Composable
+private fun homePageWidth(pagesPerScreen: Int): Float {
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    val insets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val width = LocalWindowInfo.current.containerSize.width - insets.getLeft(density, direction) - insets.getRight(density, direction)
+    return width.toFloat() / pagesPerScreen.coerceAtLeast(1)
+}
+
 @Composable
 fun Dock(
     layout: HomeLayout,
@@ -644,6 +657,7 @@ fun Dock(
     editor: HomeEditor,
     openFolderId: Long?,
     actions: HomeActions,
+    pagesPerScreen: Int,
     modifier: Modifier = Modifier,
     layerBlock: androidx.compose.ui.graphics.GraphicsLayerScope.() -> Unit,
 ) {
@@ -665,15 +679,20 @@ fun Dock(
             .dockPlate(layerBlock),
     ) {
         val density = LocalDensity.current
-        val slotW = constraints.maxWidth / slots
         val icon = LocalIconSize.current
         val iconPx = with(density) { icon.roundToPx() }
+        // The dock's icons sit as far apart as the home page's columns, in the middle of the
+        // plate: with as many of them as there are columns, each is under a column.
+        val cell = pageCellWidth(homePageWidth(pagesPerScreen), layout.columns, iconPx.toFloat())
+        SideEffect { editor.dockCell = cell }
+        val slotW = dockSlotWidth(constraints.maxWidth.toFloat(), slots, cell, iconPx.toFloat())
+        val first = (constraints.maxWidth - slots * slotW) / 2f
         val top = (constraints.maxHeight - iconPx) / 2
         items.forEachIndexed { index, item ->
             val slot = if (gap != null && index >= gap) index + 1 else index
             key(item.id) {
                 val offset by animateIntOffsetAsState(
-                    IntOffset(slot * slotW + (slotW - iconPx) / 2, top),
+                    IntOffset((first + slot * slotW + (slotW - iconPx) / 2f).roundToInt(), top),
                     PlacementSpring,
                     label = "dock",
                 )

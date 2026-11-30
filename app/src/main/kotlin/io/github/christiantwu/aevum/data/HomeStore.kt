@@ -123,6 +123,13 @@ class HomeStore(
     }
 
     internal companion object {
+        /**
+         * A home screen saved before its grid could be changed says nothing of its size: it was
+         * 4×5, and stays so whatever a new one starts with.
+         */
+        private const val UNSIZED_COLUMNS = 4
+        private const val UNSIZED_ROWS = 5
+
         fun encode(layout: HomeLayout): String = JSONObject().apply {
             put("version", 1)
             put("columns", layout.columns)
@@ -151,8 +158,8 @@ class HomeStore(
             val dock = json.getJSONArray("dock").objects().map(::decodeItem)
             return HomeLayout(
                 desktop, dock, json.getLong("nextId"),
-                columns = json.optInt("columns", GRID_COLUMNS).coerceIn(GRID_COLUMN_RANGE),
-                rows = json.optInt("rows", GRID_ROWS).coerceIn(GRID_ROW_RANGE),
+                columns = json.optInt("columns", UNSIZED_COLUMNS).coerceIn(GRID_COLUMN_RANGE),
+                rows = json.optInt("rows", UNSIZED_ROWS).coerceIn(GRID_ROW_RANGE),
             ).normalized()
         }
 

@@ -11,11 +11,16 @@ import org.junit.Test
 class HomeLayoutTest {
     private fun app(id: Long, name: String = "app$id") = AppItem(id, "pkg.$name/.Main#0")
 
-    /** Apps 1 and 2 on page 0, app 3 on page 1, apps 10 and 11 in the dock. */
+    /**
+     * Apps 1 and 2 on page 0, app 3 on page 1, apps 10 and 11 in the dock. A 4×5 grid whatever a
+     * new home screen starts with: the cells these tests name are written for it.
+     */
     private val base = HomeLayout(
         desktop = listOf(Placed(app(1), 0, 0, 1), Placed(app(2), 0, 1, 1), Placed(app(3), 1, 0, 0)),
         dock = listOf(app(10), app(11)),
         nextId = 100,
+        columns = 4,
+        rows = 5,
     )
 
     @Test fun `moving to a free cell relocates the item`() {
@@ -267,7 +272,11 @@ class HomeLayoutTest {
     @Test fun `grid sizes are kept within the supported range`() {
         val tiny = base.resized(1, 1)
         assertEquals(GRID_COLUMN_RANGE.first to GRID_ROW_RANGE.first, tiny.columns to tiny.rows)
-        assertSame(base, base.resized(GRID_COLUMNS, GRID_ROWS))
+        assertSame(base, base.resized(base.columns, base.rows))
+    }
+
+    @Test fun `a new home screen starts four across and seven down`() {
+        assertEquals(4 to 7, HomeLayout().let { it.columns to it.rows })
     }
 
     // ---- Large folders ----------------------------------------------------------------------

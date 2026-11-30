@@ -1,0 +1,27 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- An hourglass in glass: two clear lenses with lit rims, and a gloss on the upper one. -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.55"
+        android:strokeColor="#FFFFFF"
+        android:strokeAlpha="0.95"
+        android:strokeWidth="1.5"
+        android:strokeLineJoin="round"
+        android:pathData="M38,34 L70,34 Q72,34 71,36 L57,52 Q54,54 51,52 L37,36 Q36,34 38,34 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.28"
+        android:strokeColor="#FFFFFF"
+        android:strokeAlpha="0.8"
+        android:strokeWidth="1.5"
+        android:strokeLineJoin="round"
+        android:pathData="M38,74 L70,74 Q72,74 71,72 L57,56 Q54,54 51,56 L37,72 Q36,74 38,74 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.7"
+        android:pathData="M41,36.5 L67,36.5 L64,40 L44,40 Z" />
+</vector>

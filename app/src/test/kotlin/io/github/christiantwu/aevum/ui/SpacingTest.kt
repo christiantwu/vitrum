@@ -42,6 +42,85 @@ class SpacingTest {
     }
 
     @Test
+    fun `a folder's mini icons sit two to a row around the middle of its face`() {
+        fun slot(index: Int, count: Int) = folderSlotDx(index, 100f, rtl = false) to folderSlotDy(index, count, 100f)
+        fun assertSlot(x: Float, y: Float, at: Pair<Float, Float>) {
+            assertEquals(x, at.first, 0.001f)
+            assertEquals(y, at.second, 0.001f)
+        }
+        // Two apps share one row across the middle.
+        assertSlot(-20f, 0f, slot(0, 2))
+        assertSlot(20f, 0f, slot(1, 2))
+        // A third makes a second row.
+        assertSlot(-20f, -20f, slot(0, 3))
+        assertSlot(-20f, 20f, slot(2, 3))
+        assertSlot(20f, 20f, slot(3, 4))
+    }
+
+    @Test
+    fun `right to left a folder's first app is on the right`() {
+        for (index in 0..3) {
+            assertEquals(-folderSlotDx(index, 100f, rtl = false), folderSlotDx(index, 100f, rtl = true), 0f)
+        }
+        assertEquals(20f, folderSlotDx(0, 100f, rtl = true), 0.001f)
+    }
+
+    @Test
+    fun `apps past the fourth do not move the four on the face`() {
+        for (index in 0..3) {
+            assertEquals(folderSlotDy(index, 4, 100f), folderSlotDy(index, 9, 100f), 0f)
+        }
+    }
+
+    @Test
+    fun `a slot is where the face lays its mini icon out`() {
+        // The face centres a row of two mini icons and the gap between them.
+        val mini = 100f * FOLDER_MINI
+        val row = 2f * mini + 100f * FOLDER_GAP
+        val first = (100f - row) / 2f + mini / 2f
+        assertEquals(first, 50f + folderSlotDx(0, 100f, rtl = false), 0.001f)
+        assertEquals(first + mini + 100f * FOLDER_GAP, 50f + folderSlotDx(1, 100f, rtl = false), 0.001f)
+        // And two such rows, the same gap apart.
+        assertEquals(first, 50f + folderSlotDy(0, 4, 100f), 0.001f)
+        assertEquals(50f, 50f + folderSlotDy(1, 2, 100f), 0f)
+    }
+
+    @Test
+    fun `a ramp runs from nought to one between its ends and stays there`() {
+        assertEquals(0f, ramp(0.1f, 0.2f, 0.6f), 0f)
+        assertEquals(0f, ramp(0.2f, 0.2f, 0.6f), 0f)
+        assertEquals(0.5f, ramp(0.4f, 0.2f, 0.6f), 0.001f)
+        assertEquals(1f, ramp(0.6f, 0.2f, 0.6f), 0f)
+        assertEquals(1f, ramp(0.9f, 0.2f, 0.6f), 0f)
+    }
+
+    @Test
+    fun `the plate never shows through an icon landing in a folder`() {
+        for (step in 0..100) {
+            val p = step / 100f
+            // The flying icon only starts to fade once the mini icon under it is solid.
+            assertTrue("at $p", mergeMiniAlpha(p) == 1f || mergeFlyerAlpha(p, handsOver = true) == 1f)
+            // And the two names are never drawn over each other.
+            assertTrue("at $p", mergeOldLabelAlpha(p) == 0f || mergeNewLabelAlpha(p) == 0f)
+        }
+    }
+
+    @Test
+    fun `a drop into a folder starts as the drag left it and ends as the folder stays`() {
+        assertEquals(0f, mergeMiniAlpha(0f), 0f)
+        assertEquals(1f, mergeFlyerAlpha(0f, handsOver = true), 0f)
+        assertEquals(1f, mergeFlyerAlpha(0f, handsOver = false), 0f)
+        assertEquals(1f, mergeOldLabelAlpha(0f), 0f)
+        assertEquals(0f, mergeNewLabelAlpha(0f), 0f)
+
+        assertEquals(1f, mergeMiniAlpha(1f), 0f)
+        assertEquals(0f, mergeFlyerAlpha(1f, handsOver = true), 0f)
+        assertEquals(0f, mergeFlyerAlpha(1f, handsOver = false), 0f)
+        assertEquals(0f, mergeOldLabelAlpha(1f), 0f)
+        assertEquals(1f, mergeNewLabelAlpha(1f), 0f)
+    }
+
+    @Test
     fun `the keyboard does not dip when search bounces past open and back`() {
         // A bouncy settle toward open: past 1, back under it, then to rest.
         val reveal = listOf(0.6f, 0.9f, 1.1f, 1.04f, 0.97f, 0.99f, 1f)

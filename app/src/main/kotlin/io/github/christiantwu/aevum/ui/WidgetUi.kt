@@ -91,6 +91,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.drawable.toBitmap
 import io.github.christiantwu.aevum.LocalAevum
+import io.github.christiantwu.aevum.icons.IconCache
+import io.github.christiantwu.aevum.icons.IconTheme
+import androidx.compose.foundation.layout.requiredSize
 import io.github.christiantwu.aevum.data.HomeLayout
 import io.github.christiantwu.aevum.data.WidgetItem
 import io.github.christiantwu.aevum.data.WidgetProvider
@@ -515,17 +518,39 @@ fun BoxScope.WidgetPicker(
     }
 }
 
+/**
+ * What a widget card shows: the widget's preview, which is the widget as its app draws it and
+ * stays so, or for a widget without one its app's icon. With an icon theme that icon is
+ * [dressed] as the launcher's icons are, and drawn at their size.
+ */
+private class WidgetPicture(val image: ImageBitmap, val dressed: Boolean)
+
 @Composable
 private fun WidgetCard(provider: WidgetProvider, spanX: Int, spanY: Int, onClick: () -> Unit) {
     val context = LocalContext.current
-    val preview by produceState<ImageBitmap?>(null, provider) {
+    val env = LocalAevum.current
+    // On a sheet, as the launcher's own icons are.
+    val style = skin.iconQuiet
+    val shape = env.prefs.iconShape
+    val iconSize = LocalIconSize.current
+    val iconPx = with(LocalDensity.current) { iconSize.roundToPx() }
+    val picture by produceState<WidgetPicture?>(null, provider, style, shape, iconPx) {
         value = withContext(Dispatchers.IO) {
             runCatching {
-                val drawable = provider.info.loadPreviewImage(context, 0) ?: provider.info.loadIcon(context, 0)
-                val w = drawable.intrinsicWidth.takeIf { it > 0 } ?: 240
-                val h = drawable.intrinsicHeight.takeIf { it > 0 } ?: 240
-                val scale = minOf(1f, 420f / maxOf(w, h))
-                drawable.toBitmap((w * scale).roundToInt().coerceAtLeast(1), (h * scale).roundToInt().coerceAtLeast(1)).asImageBitmap()
+                val preview = provider.info.loadPreviewImage(context, 0)
+                if (preview == null && style.theme != IconTheme.Off) {
+                    env.icons.renderDrawable(provider.info.loadIcon(context, 0), provider.info.provider.packageName, shape, iconPx, style)
+                        ?.let { WidgetPicture(it, dressed = true) }
+                } else {
+                    val drawable = preview ?: provider.info.loadIcon(context, 0)
+                    val w = drawable.intrinsicWidth.takeIf { it > 0 } ?: 240
+                    val h = drawable.intrinsicHeight.takeIf { it > 0 } ?: 240
+                    val scale = minOf(1f, 420f / maxOf(w, h))
+                    val bitmap = env.icons.drawLocked(provider.info.provider.packageName) {
+                        drawable.toBitmap((w * scale).roundToInt().coerceAtLeast(1), (h * scale).roundToInt().coerceAtLeast(1))
+                    }
+                    WidgetPicture(bitmap.asImageBitmap(), dressed = false)
+                }
             }.getOrNull()
         }
     }
@@ -538,7 +563,14 @@ private fun WidgetCard(provider: WidgetProvider, spanX: Int, spanY: Int, onClick
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(width = 132.dp, height = 96.dp), contentAlignment = Alignment.Center) {
-            preview?.let { Image(it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+            picture?.let {
+                if (it.dressed) {
+                    // Larger than the icon, as an app icon's bitmap is, so its shadow has room.
+                    Image(it.image, contentDescription = null, modifier = Modifier.requiredSize(iconSize * IconCache.BLEED))
+                } else {
+                    Image(it.image, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                }
+            }
         }
         Spacer(Modifier.width(16.dp))
         Column {

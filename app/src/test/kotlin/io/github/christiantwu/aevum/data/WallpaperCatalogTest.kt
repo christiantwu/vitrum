@@ -26,6 +26,13 @@ class WallpaperCatalogTest {
         assertTrue("previews not in the list: $stray", stray.isEmpty())
     }
 
+    // The carousel walks the list in its order, and a jump to a collection lands on its first
+    // picture: a collection split in two would have half of it out of reach that way.
+    @Test fun `each collection is listed in one run`() {
+        val runs = values("collection").fold(mutableListOf<String>()) { seen, c -> seen.apply { if (lastOrNull() != c) add(c) } }
+        assertEquals("a collection is split: $runs", runs.toSet().size, runs.size)
+    }
+
     @Test fun `only free licences`() {
         val free = Regex("^(Public domain|CC0|CC BY(-SA)? [0-9.]+( [a-z]{2})?|FAL)$")
         values("license").forEach { assertTrue("not a free licence: $it", free.matches(it)) }

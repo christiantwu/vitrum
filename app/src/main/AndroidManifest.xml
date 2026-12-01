@@ -2,8 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Only the feed page uses the network: it fetches the feeds the user chose, straight from
-         their publishers, and the pictures those feeds link to. -->
+    <!-- Only two things use the network: the feed page, which fetches the feeds the user chose,
+         straight from their publishers, and the pictures those feeds link to; and the wallpaper
+         sheet, which downloads a curated picture from Wikimedia Commons once it is chosen. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- A launcher has to see every launchable app, in every profile. -->
@@ -11,11 +12,12 @@
     <!-- Private Space; only granted while Aevum holds the home role. -->
     <uses-permission android:name="android.permission.ACCESS_HIDDEN_PROFILES" />
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
-    <!-- Both apps set wallpapers (the gallery, your photos); Vitrum refracts the copy it keeps. -->
+    <!-- Both apps set wallpapers (the curated pictures, your photos); Vitrum refracts the copy it keeps. -->
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <!-- "Uninstall" in an icon's menu hands off to the system's own confirmation dialog. -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
-    <!-- Optional permissions for universal on-device Spotlight search (contacts, files, calendar). -->
+    <!-- Optional permissions for universal on-device Spotlight search (contacts, files, calendar):
+         offered together once after setup, then from search and Home settings. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />

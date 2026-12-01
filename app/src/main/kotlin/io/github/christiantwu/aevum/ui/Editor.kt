@@ -4,24 +4,30 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.util.lerp
 import io.github.christiantwu.aevum.data.AppEntry
 import io.github.christiantwu.aevum.data.DOCK_CAPACITY
 import io.github.christiantwu.aevum.data.DropTarget
 import io.github.christiantwu.aevum.data.FolderItem
+import io.github.christiantwu.aevum.data.HomeItem
 import io.github.christiantwu.aevum.data.HomeLayout
 import io.github.christiantwu.aevum.data.HomeStore
 import io.github.christiantwu.aevum.data.WidgetItem
 import io.github.christiantwu.aevum.data.spanX
 import io.github.christiantwu.aevum.data.spanY
+import io.github.christiantwu.aevum.icons.IconStyle
 import kotlin.math.floor
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -37,7 +43,12 @@ sealed interface DragSource {
 }
 
 sealed interface DragVisual {
-    data class App(val entry: AppEntry) : DragVisual
+    /**
+     * An app, drawn in the [style] of the icon it was lifted from: the launcher's icons can be
+     * dressed differently from the home screen's, and a lifted icon that changed plate would
+     * look like another app.
+     */
+    data class App(val entry: AppEntry, val style: IconStyle) : DragVisual
     data class Folder(val folder: FolderItem, val page: Int = 0) : DragVisual
 
     /** A picture of the widget as it looked when it was lifted. */
@@ -57,6 +68,81 @@ class DragSession(
 class WidgetTouch(val scrollsVertically: Boolean, val scrollsHorizontally: Boolean)
 
 class ItemMenu(val source: DragSource, val visual: DragVisual, val anchor: Rect)
+
+/** How much larger than life an app is drawn while it is in the air. */
+internal const val APP_LIFT = 1.16f
+
+/** How far past its icon's size a folder's plate grows while an app is held over it. */
+internal const val MERGE_GROW = 0.18f
+
+/** The plate growing as an app arrives over it and closing when the app moves on, with a small bounce. */
+internal val MergeHoverSpring = spring<Float>(dampingRatio = 0.6f, stiffness = 500f)
+
+/** A drop into a folder. It never swings past its end: the hand-over there must not run backwards. */
+internal val MergeSpring = spring<Float>(dampingRatio = 1f, stiffness = 400f, visibilityThreshold = 0.005f)
+
+// What an item is doing in a drag, as bits, so one observed value says all of it.
+internal const val ROLE_HIDDEN = 1
+internal const val ROLE_RECEIVING = 2
+internal const val ROLE_ARRIVING = 4
+
+/**
+ * The item an app is being held over: how far its plate has grown ([grow], 0 to 1 and a little
+ * past in its bounce) and where its icon is ([spot]).
+ */
+class MergeReceiver(val id: Long, val grow: State<Float>, val spot: IconPosition)
+
+/**
+ * A drop into a folder, from the finger lifting until the folder shows the app itself. The layout
+ * already holds the finished folder; this only says how to draw the way there, so dropping it at
+ * any moment leaves the folder as it will be. Everything is a function of [progress], read while
+ * placing and drawing.
+ */
+@Stable
+class MergeLanding(
+    val folderId: Long,
+    /** The app the drop made the folder around, by id; null when it joined a folder that was there. */
+    val madeFrom: Long?,
+    val appId: Long,
+    /** The dropped app's place among the folder's apps. */
+    val slot: Int,
+    /** How many apps the folder holds after the drop. */
+    val count: Int,
+    /** How far the plate had grown around [madeFrom] at release. A folder that was there closes on its own spring. */
+    val grow0: Float,
+    /** The lifted icon's top-left corner at release, and where it is once centred on its slot (or on the folder). */
+    val from: Offset,
+    val to: Offset,
+    /** What the lifted icon shrinks to on top of its lift, to end as large as a mini icon. */
+    val endScale: Float,
+    /** The folder's face shows the app at [slot], so the lifted icon lands on that and hands over to it. */
+    val handsOver: Boolean,
+    /** That mini icon was not already drawn there before the drop, so it stays hidden until the hand-over. */
+    val hidesSlot: Boolean,
+    /** The face went from one row to two. */
+    val rowsGrow: Boolean,
+) {
+    /** 0 as the finger lifts, 1 when the folder is drawn as it will stay. */
+    val progress = Animatable(0f)
+
+    /** False once the folder is no longer what the drop left (an app was uninstalled meanwhile): it is then drawn plainly. */
+    fun fits(item: HomeItem): Boolean = item is FolderItem && !item.large && item.id == folderId &&
+        item.apps.size == count && item.apps.getOrNull(slot)?.id == appId &&
+        (madeFrom == null || item.apps.first().id == madeFrom)
+
+    /** Whether the mini icon at [index] waits for an icon flying to it. */
+    fun hides(index: Int): Boolean = (hidesSlot && index == slot) || (madeFrom != null && index == 0)
+
+    /** What is left of the plate's growth at release. */
+    fun plateGrow(): Float = grow0 * (1f - progress.value)
+    fun miniAlpha(): Float = mergeMiniAlpha(progress.value)
+    fun flyerAlpha(): Float = mergeFlyerAlpha(progress.value, handsOver)
+    fun oldLabelAlpha(): Float = mergeOldLabelAlpha(progress.value)
+    fun newLabelAlpha(): Float = mergeNewLabelAlpha(progress.value)
+
+    /** How far the row that was there still is from its new place: 1 in the middle of the face, 0 moved up. */
+    fun rowShift(): Float = if (rowsGrow) 1f - progress.value else 0f
+}
 
 /**
  * Editing the home screen by hand. A long press lifts an icon and opens its menu; moving the
@@ -116,6 +202,19 @@ class HomeEditor(private val store: HomeStore, private val scope: CoroutineScope
     var landing by mutableStateOf(false)
         private set
 
+    /** The drop into a folder that is landing now; null for every other landing. */
+    var merging by mutableStateOf<MergeLanding?>(null)
+        private set
+
+    /** Kept current by the item an app is held over, so a drop can ask it before it is gone. Not observable. */
+    var receiver: MergeReceiver? = null
+
+    /** The screen reads right to left: a folder's first app is then on the right of its face. */
+    var rtl = false
+
+    /** Whether the app with this key can be drawn right now. One that cannot (its profile is paused) is left off a folder's face. */
+    var shows: (String) -> Boolean = { true }
+
     private var pointer by mutableStateOf(Offset.Zero)
     private var start = Offset.Zero
     private val flight = Animatable(Offset.Zero, Offset.VectorConverter)
@@ -132,10 +231,30 @@ class HomeEditor(private val store: HomeStore, private val scope: CoroutineScope
     fun overlayTopLeft(): Offset {
         val s = session ?: return Offset.Zero
         return when {
-            landing -> flight.value
+            landing -> merging?.let { lerp(it.from, it.to, it.progress.value) } ?: flight.value
             moved -> pointer - s.grab
             else -> s.origin.topLeft
         }
+    }
+
+    /** How much the lifted icon has shrunk on its way into a folder; 1 for anything else. */
+    fun overlayScale(): Float = merging?.let { lerp(1f, it.endScale, it.progress.value) } ?: 1f
+
+    /** The lifted icon fading as the folder takes over from it; 1 for anything else. */
+    fun overlayAlpha(): Float = merging?.flyerAlpha() ?: 1f
+
+    /**
+     * What [id] is doing in the drag, as ROLE_ bits. Meant to be read through derivedStateOf: the
+     * drag's state changes for every item at once, but only the items it concerns are redrawn.
+     */
+    fun role(id: Long): Int {
+        var r = 0
+        if (hiddenId == id) r = r or ROLE_HIDDEN
+        val m = merging
+        // An app a folder was just made around keeps its plate for as long as it is still drawn.
+        if ((target as? DropTarget.Merge)?.targetId == id || m?.madeFrom == id) r = r or ROLE_RECEIVING
+        if (m?.folderId == id) r = r or ROLE_ARRIVING
+        return r
     }
 
     fun begin(
@@ -185,6 +304,11 @@ class HomeEditor(private val store: HomeStore, private val scope: CoroutineScope
             return
         }
         val chosen = target
+        val mergeId = (chosen as? DropTarget.Merge)?.targetId
+        // Asked before the layout changes: an app a folder is made around is gone once it does.
+        val held = receiver?.takeIf { it.id == mergeId }
+        val grown = held?.grow?.value ?: 0f
+        val glyph = held?.spot?.bounds()?.takeUnless { it.isEmpty }?.center
         target = null
         val before = store.layout.value
         var landedId: Long? = (s.source as? DragSource.Existing)?.id
@@ -203,24 +327,107 @@ class HomeEditor(private val store: HomeStore, private val scope: CoroutineScope
         }
         val after = store.layout.value
         val removed = chosen == DropTarget.Remove && after !== before
-        val destination = if (removed) null else landedId?.let { locate(after, it) }
-        if (destination == null) {
+        val id = landedId
+        val destination = if (removed || id == null) null else locate(after, id)
+        if (id == null || destination == null) {
             finish()
             return
         }
         // Fly the lifted icon to where the item now lives, then hand over to the real one.
-        hiddenId = landedId
+        hiddenId = id
         val size = s.origin.size
+        val from = pointer - s.grab
+        val merge = if (mergeId != null && s.visual is DragVisual.App) {
+            mergeLanding(s, before, after, mergeId, id, from, destination, glyph, grown)
+        } else {
+            null
+        }
+        merging = merge
         flightJob?.cancel()
-        flightJob = scope.launch {
-            flight.snapTo(pointer - s.grab)
+        // Undispatched: the landing has begun by the time this returns, so no pointer event can
+        // arrive in between and be taken for the drag still going on.
+        flightJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (merge == null) flight.snapTo(from)
             landing = true
-            flight.animateTo(
-                destination - Offset(size.width / 2f, size.height / 2f),
-                spring(dampingRatio = 0.8f, stiffness = 420f),
-            )
+            if (merge != null) {
+                merge.progress.animateTo(1f, MergeSpring)
+            } else {
+                flight.animateTo(
+                    destination - Offset(size.width / 2f, size.height / 2f),
+                    spring(dampingRatio = 0.8f, stiffness = 420f),
+                )
+            }
             finish()
         }
+    }
+
+    /**
+     * How a drop on [targetId] that put [appId] into a folder lands, or null when it did not (the
+     * drop was refused, or the folder is in the dock): the lifted icon then flies as for any drop.
+     * [glyph] is the centre of the target's icon as it was drawn and [grown] how far its plate had
+     * grown, when the target had said; [fallback] is where the folder is worked out to be, and
+     * [glyph] is believed only where the two agree to within half an icon.
+     */
+    private fun mergeLanding(
+        s: DragSession,
+        before: HomeLayout,
+        after: HomeLayout,
+        targetId: Long,
+        appId: Long,
+        from: Offset,
+        fallback: Offset,
+        glyph: Offset?,
+        grown: Float,
+    ): MergeLanding? {
+        if (iconSize <= 0f || s.origin.width <= 0f) return null
+        val folder = after.placement(appId)?.item as? FolderItem ?: return null
+        val slot = folder.apps.indexOfFirst { it.id == appId }
+        if (slot < 0) return null
+        val created = folder.id != targetId
+        // A refused drop leaves the app in the folder it was lifted out of, which is not the target.
+        if (created && folder.apps.first().id != targetId) return null
+        val was = before.item(folder.id) as? FolderItem
+        val count = folder.apps.size
+        // With an app left off it, the face is a place short of the folder's own numbering, and
+        // the slot worked out here would be the wrong one: the icon goes into the middle instead.
+        val whole = folder.apps.all { shows(it.appKey) }
+        val handsOver = whole && !folder.large && slot < 4
+        // The target says where it was drawn, which is not where it comes to rest while its page
+        // is still turning under the drop: its word is taken only when it is close to the worked-out place.
+        val seen = glyph?.takeIf { (it - fallback).getDistance() < iconSize / 2f } ?: fallback
+        val centre = when {
+            // A large folder's apps are not on a face this small: into the middle of its plate.
+            folder.large -> fallback
+            handsOver -> seen + Offset(folderSlotDx(slot, iconSize, rtl), folderSlotDy(slot, count, iconSize))
+            else -> seen
+        }
+        return MergeLanding(
+            folderId = folder.id,
+            madeFrom = if (created) targetId else null,
+            appId = appId,
+            slot = slot,
+            count = count,
+            grow0 = if (created) grown else 0f,
+            from = from,
+            to = centre - Offset(s.origin.width / 2f, s.origin.height / 2f),
+            // By the size it was lifted at, which is not always the home icon's: search rows are smaller.
+            endScale = iconSize * FOLDER_MINI / (s.origin.width * APP_LIFT),
+            handsOver = handsOver,
+            // Dropped back into the folder it was lifted from, in the same place, it never left the face.
+            hidesSlot = handsOver && was?.apps?.getOrNull(slot)?.id != appId,
+            rowsGrow = !created && !folder.large && count == 3 && was?.apps?.size == 2,
+        )
+    }
+
+    /**
+     * Ends a drop into a folder at once. The folder is already what it will be, so a touch during
+     * the landing meets the finished folder: a tap opens it, a long press lifts it.
+     */
+    fun settleMerge() {
+        if (merging == null) return
+        flightJob?.cancel()
+        flightJob = null
+        finish()
     }
 
     fun cancel() {
@@ -235,6 +442,7 @@ class HomeEditor(private val store: HomeStore, private val scope: CoroutineScope
         session = null
         hiddenId = null
         landing = false
+        merging = null
         moved = false
         target = null
     }

@@ -68,18 +68,32 @@ class AppRepository(private val context: Context) {
     private val _removed = MutableSharedFlow<Pair<String, Long>>(extraBufferCapacity = 32)
     val removed: SharedFlow<Pair<String, Long>> = _removed
 
+    /**
+     * Package name and profile serial of each app installed again or changed in place. An update
+     * may bring new icon artwork, or a monochrome layer it lacked, and what was worked out from the
+     * old one would otherwise go on dressing the new.
+     */
+    private val _changed = MutableSharedFlow<Pair<String, Long>>(extraBufferCapacity = 32)
+    val changed: SharedFlow<Pair<String, Long>> = _changed
+
     private val callback = object : LauncherApps.Callback() {
         override fun onPackageRemoved(packageName: String, user: UserHandle) {
             _removed.tryEmit(packageName to userManager.getSerialNumberForUser(user))
             refresh()
         }
 
-        override fun onPackageAdded(packageName: String, user: UserHandle) = refresh()
-        override fun onPackageChanged(packageName: String, user: UserHandle) = refresh()
-        override fun onPackagesAvailable(names: Array<out String>, user: UserHandle, replacing: Boolean) = refresh()
+        override fun onPackageAdded(packageName: String, user: UserHandle) = updated(listOf(packageName), user)
+        override fun onPackageChanged(packageName: String, user: UserHandle) = updated(listOf(packageName), user)
+        override fun onPackagesAvailable(names: Array<out String>, user: UserHandle, replacing: Boolean) = updated(names.asList(), user)
         override fun onPackagesUnavailable(names: Array<out String>, user: UserHandle, replacing: Boolean) = refresh()
         override fun onPackagesSuspended(names: Array<out String>, user: UserHandle) = refresh()
         override fun onPackagesUnsuspended(names: Array<out String>, user: UserHandle) = refresh()
+    }
+
+    private fun updated(names: List<String>, user: UserHandle) {
+        val serial = userManager.getSerialNumberForUser(user)
+        for (name in names) _changed.tryEmit(name to serial)
+        refresh()
     }
 
     init {

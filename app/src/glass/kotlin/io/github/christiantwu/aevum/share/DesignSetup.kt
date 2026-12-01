@@ -13,3 +13,6 @@ internal fun siblingPackage(own: String): String = own.replace(".vitrum", ".aevu
  * Aevum keeps the ones from when it had a glass style, so the first copy brings them back.
  */
 internal val DESIGN_PREF_KEYS: Set<String> = setOf("glass_icons", "glass_clarity")
+
+/** Vitrum never had themed icons: an install from before the icon theme starts with it off. */
+internal const val HAD_THEMED_ICONS = false

@@ -1,11 +1,16 @@
 package io.github.christiantwu.aevum.ui
 
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.gestures.stopScroll
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -17,6 +22,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.runtime.key
 import android.content.pm.ShortcutInfo
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -75,9 +83,11 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -87,6 +97,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.christiantwu.aevum.LocalAevum
 import io.github.christiantwu.aevum.data.AppCategory
 import io.github.christiantwu.aevum.data.AppEntry
+import io.github.christiantwu.aevum.data.ApplyState
 import io.github.christiantwu.aevum.data.DrawerOrder
 import io.github.christiantwu.aevum.data.DropTarget
 import io.github.christiantwu.aevum.data.FolderItem
@@ -94,6 +105,9 @@ import io.github.christiantwu.aevum.data.LeftPage
 import io.github.christiantwu.aevum.data.ProfileKind
 import io.github.christiantwu.aevum.data.StackWidget
 import io.github.christiantwu.aevum.data.WidgetProvider
+import io.github.christiantwu.aevum.data.searchAccessPlan
+import io.github.christiantwu.aevum.icons.IconStyle
+import io.github.christiantwu.aevum.icons.IconTheme
 import io.github.christiantwu.aevum.system.ImeDragController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -106,6 +120,9 @@ import io.github.christiantwu.aevum.share.SetupImport
 import kotlinx.coroutines.withTimeoutOrNull
 
 private class OpenFolder(val id: Long, val origin: Rect, val page: Int = 0)
+
+/** One of an app's shortcuts in its long-press menu; [themed] when its icon was dressed as the app's is. */
+private data class MenuShortcut(val sc: ShortcutInfo, val icon: ImageBitmap?, val themed: Boolean)
 
 @Composable
 fun HomeScreen(
@@ -130,20 +147,55 @@ fun HomeScreen(
 
     val search = remember { RevealState(scope) }
     val drawer = remember { RevealState(scope) }
-    var settingsOpen by remember { mutableStateOf(false) }
     // The offer to copy the other Aevum app's setup: made once, on first run, then from Settings.
     val setup = remember { SetupOffer() }
+    // The offer of search's permissions together, made once after setup, and whether the copy
+    // offer has been made or passed over: this one waits for that, so the two never meet.
+    val access = remember { SearchAccessOffer() }
+    var setupOfferSettled by remember { mutableStateOf(false) }
     val context = LocalContext.current
     LaunchedEffect(Unit) {
-        if (!env.home.firstRun || env.prefs.setupOfferDone) return@LaunchedEffect
-        val found = withTimeoutOrNull(2_000) { SetupImport.find(context) }?.takeIf { !it.fresh } ?: return@LaunchedEffect
-        env.prefs.setupOfferDone = true
-        setup.open(found, replacing = false)
+        if (env.home.firstRun && !env.prefs.setupOfferDone) {
+            withTimeoutOrNull(2_000) { SetupImport.find(context) }?.takeIf { !it.fresh }?.let { found ->
+                env.prefs.setupOfferDone = true
+                setup.open(found, replacing = false)
+            }
+        }
+        setupOfferSettled = true
     }
-    // The small menu a long press on empty home screen opens, at the finger.
-    var homeMenu by remember { mutableStateOf<Offset?>(null) }
+    // What a long press on empty home screen opens: the home screen drawn small over a sheet of
+    // wallpapers, which grows into Home settings.
+    val studio = remember { StudioState(scope) }
+    // A photo comes back to the studio, risen again if Android put it away for the picker, so
+    // the photo being set is seen to be set; success closes it like any other wallpaper.
     val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) scope.launch { env.wallpaper.set(uri) }
+        if (uri != null) {
+            env.applier.applyPhoto { env.wallpaper.set(uri) }
+            studio.open()
+        }
+    }
+    // GrapheneOS can switch an app's network off, and the picture waiting for it is then fetched
+    // once it is back on. Where the system has no prompt for it, the switch lives in the app's
+    // settings page.
+    val askForNetwork = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val waiting = (env.applier.state as? ApplyState.NeedsNetwork)?.picture
+        if (granted) {
+            waiting?.let(env.applier::apply)
+        } else {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        }
+    }
+    // A wallpaper set from the studio puts it away. Android may restart the home screen once a
+    // new wallpaper has changed the system's colours, and a sheet left open would vanish mid-use.
+    // Only a studio that is up: one already shut would count as on screen for a frame and stop a
+    // drawer or search pull under the finger, and one already falling would lose its speed.
+    LaunchedEffect(Unit) {
+        snapshotFlow { env.applier.applied }.drop(1).collect { if (studio.reveal.isOpen) studio.close() }
     }
     var query by remember { mutableStateOf("") }
 
@@ -202,9 +254,6 @@ fun HomeScreen(
     var pickerPackage by remember { mutableStateOf<String?>(null) }
     var pickerForStack by remember { mutableStateOf(false) }
     var sourcesOpen by remember { mutableStateOf(false) }
-    // The wallpaper gallery: curated pictures, and the way to the user's own photos.
-    var wallpapersOpen by remember { mutableStateOf(false) }
-    var wallpaperPreview by remember { mutableStateOf(false) }
     var stackMenu by remember { mutableStateOf<Pair<StackWidget, Rect>?>(null) }
     // Which apps offer widgets, so their icon menus can say so.
     val widgetPackages by produceState(emptySet<String>(), apps) {
@@ -231,10 +280,13 @@ fun HomeScreen(
 
     val touchSlop = LocalViewConfiguration.current.touchSlop
     val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     SideEffect {
         search.useSearchMotion()
         editor.container = Size(container.width.toFloat(), container.height.toFloat())
         editor.pagesPerScreen = pagesPerScreen
+        editor.rtl = rtl
+        editor.shows = { it in appsByKey }
         env.home.pagesPerScreen = pagesPerScreen
         // The editor counts home screens only; the left page is not somewhere icons can go.
         editor.currentScreen = { pager.currentPage - feedPagesNow.value }
@@ -267,11 +319,11 @@ fun HomeScreen(
     }
     // Apps from the drawer or search can be picked up and dropped onto the home screen. Private
     // Space apps get their menu but stay where they are: the home screen is visible while locked.
-    val pickUp: (AppEntry, Rect) -> Unit = remember {
-        { entry, bounds ->
+    val pickUp: (AppEntry, Rect, IconStyle) -> Unit = remember {
+        { entry, bounds, style ->
             editor.begin(
                 DragSource.New(entry.key),
-                DragVisual.App(entry),
+                DragVisual.App(entry, style),
                 bounds,
                 draggable = entry.profile != ProfileKind.Private,
             )
@@ -281,9 +333,37 @@ fun HomeScreen(
     val iconShape = env.prefs.iconShape
     val iconPx = with(density) { env.prefs.iconSize.dp.roundToPx() }
     val iconStyles = listOf(LocalSkin.current.iconAccent, LocalSkin.current.iconQuiet).distinct()
-    LaunchedEffect(apps, iconShape, iconPx, iconStyles) { env.icons.prewarm(apps, iconShape, iconPx, iconStyles) }
+    // Every style an icon is drawn in. A mini left out would be thrown away by each prewarm.
+    val liveStyles = (iconStyles + iconStyles.map { it.mini() }).distinct()
+    // The minis on small folders' faces, at the size those faces draw them. Category clusters
+    // draw theirs at a size set by the card, so they render as their cards appear.
+    val faceStyle = LocalSkin.current.iconAccent.mini()
+    val facePx = with(density) { (env.prefs.iconSize.dp * FOLDER_MINI).roundToPx() }
+    val faceKeys = remember(layout) {
+        (layout.desktop.map { it.item } + layout.dock)
+            .filterIsInstance<FolderItem>()
+            .filter { !it.large }
+            .flatMapTo(HashSet()) { folder -> folder.apps.take(4).map { it.appKey } }
+    }
+    // A picture of the home screen taken while icons are still being drawn may show the theme
+    // before, or none: none is taken meanwhile, and one taken before a prewarm finished is not used.
+    var iconsWarming by remember { mutableStateOf(true) }
+    var iconsWarmed by remember { mutableIntStateOf(0) }
+    LaunchedEffect(apps, iconShape, iconPx, iconStyles, faceKeys, facePx) {
+        // Not reset when cancelled: the prewarm that replaces this one sets it again at once.
+        iconsWarming = true
+        // In the studio a slider passes through several sizes in a second; only the one it stops
+        // on is worth rendering every app for. The icons on screen draw their own meanwhile.
+        if (studio.active) delay(350)
+        env.icons.prewarm(apps, iconShape, iconPx, iconStyles)
+        env.icons.prewarm(apps.filter { it.key in faceKeys }, iconShape, facePx, listOf(faceStyle))
+        // Only once the new icons are ready: until then the old ones stand in for them.
+        env.icons.retain(iconShape, liveStyles)
+        iconsWarmed++
+        iconsWarming = false
+    }
 
-    val homeGlass = rememberHomeGlass(wallpaper, search)
+    val homeGlass = rememberHomeGlass(wallpaper, search, studio)
     // The feed story being read, the picture of its card the reader grows from, and a way to close it.
     var reading by remember { mutableStateOf<ReaderRequest?>(null) }
     var readerClose by remember { mutableIntStateOf(0) }
@@ -315,9 +395,15 @@ fun HomeScreen(
     }
     // Everything the picture shows: the page, and the layout, apps, look and visit it was taken in.
     val homeNow = rememberUpdatedState(
-        listOf(layout, appsByKey, LocalSkin.current, env.prefs.iconSize, env.prefs.iconShape, homeLookKey(env.prefs), wallpaper, resumes),
+        listOf(layout, appsByKey, LocalSkin.current, env.prefs.iconSize, env.prefs.iconShape, wallpaper, resumes),
     )
-    fun behindKey(): HomeBehind.Key = HomeBehind.Key(pager.currentPage, homeNow.value)
+    // The look is asked for here, when a key is made, and not with the rest: read while composing,
+    // a transparency slider would rebuild the whole home screen at every step it passes. So are the
+    // finished prewarms, which would rebuild it each time one ends. The skin changes the moment the
+    // icon theme or palette does, the icons only as they finish rendering, so the picture also
+    // waits for the prewarm after it.
+    fun behindKey(): HomeBehind.Key =
+        HomeBehind.Key(pager.currentPage, listOf(homeNow.value, homeLookKey(env.prefs), iconsWarmed))
     LaunchedEffect(Unit) {
         snapshotFlow { drawer.progress > 0f }.distinctUntilChanged().collectLatest { rising ->
             if (!rising) {
@@ -395,12 +481,11 @@ fun HomeScreen(
     WindowBlurEffect(hasWallpaper = wallpaper != null, drawer = drawer, onWindowBlur = onWindowBlur)
 
     // A light Material surface over the whole screen needs dark status-bar icons to stay readable.
-    LaunchedEffect(skin, pickerOpen, wallpapersOpen, wallpaperPreview) {
+    LaunchedEffect(skin, pickerOpen) {
         snapshotFlow {
-            // The launcher sheet stops short of the status bar, so only these reach under it. A
-            // wallpaper shown full screen is darkened at the top, so it keeps light icons.
-            val gallery = wallpapersOpen && !wallpaperPreview
-            !skin.dark && (pickerOpen || gallery || search.progress > 0.5f || feedReveal() > 0.5f)
+            // The launcher's sheet and the studio's stop short of the status bar, so only these
+            // reach under it; above the studio's sheet is the dimmed home screen.
+            !skin.dark && (pickerOpen || search.progress > 0.5f || feedReveal() > 0.5f)
         }.collect { onLightSurface(it) }
     }
 
@@ -408,19 +493,18 @@ fun HomeScreen(
         if (homePresses == 0) return@LaunchedEffect
         when {
             setup.source != null -> setup.close()
+            access.plan != null -> access.close()
             reading != null -> readerClose++
             categoryTask != null -> categoryTask = null
             categoryMenu != null -> categoryMenu = null
             editor.menu != null -> editor.menu = null
-            homeMenu != null -> homeMenu = null
             stackMenu != null -> stackMenu = null
             editor.resizing != null -> editor.resizing = null
             pickerOpen -> pickerOpen = false
-            wallpapersOpen -> wallpapersOpen = false
             sourcesOpen -> sourcesOpen = false
             openFolder != null -> closeFolder()
             openCategory != null -> closeCategory()
-            settingsOpen -> settingsOpen = false
+            studio.active -> studio.close()
             search.progress > 0f -> search.close()
             drawer.progress > 0f -> drawer.close()
             else -> pager.animateScrollToPage(feedPages)
@@ -432,25 +516,23 @@ fun HomeScreen(
         if (homeArrivals == 0) return@LaunchedEffect
         reading?.let { env.feed.markRead(it.item) }
         reading = null
-        wallpapersOpen = false
-        wallpaperPreview = false
         sourcesOpen = false
+        studio.snapClosed()
         if (onFeed) pager.scrollToPage(feedPages)
     }
     // Reset overlays synchronously when leaving the home screen so returning via swipe-home
-    // never flashes a stale drawer, search sheet, or open folder for a frame.
+    // never flashes a stale drawer, search sheet, or open folder for a frame. The search access
+    // sheet stays, as the copy offer does: it is shown once, and leaving is not an answer to it.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 search.snapClosed()
                 drawer.snapClosed()
-                settingsOpen = false
+                studio.snapClosed()
                 pickerOpen = false
-                wallpapersOpen = false
                 sourcesOpen = false
                 stackMenu = null
-                homeMenu = null
                 categoryMenu = null
                 categoryTask = null
                 editor.cancel()
@@ -473,30 +555,31 @@ fun HomeScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val backEnabled by remember(
-        categoryTask, categoryMenu, editor.menu, homeMenu, stackMenu, editor.resizing,
-        pickerOpen, wallpapersOpen, sourcesOpen, openFolder, openCategory, settingsOpen, onFeed, setup.source,
+        categoryTask, categoryMenu, editor.menu, stackMenu, editor.resizing,
+        pickerOpen, sourcesOpen, openFolder, openCategory, studio.active, onFeed, setup.source, access.plan,
     ) {
         derivedStateOf {
-            setup.source != null || categoryTask != null || categoryMenu != null || editor.menu != null || homeMenu != null ||
-                stackMenu != null || editor.resizing != null || pickerOpen || wallpapersOpen || sourcesOpen ||
-                openFolder != null || openCategory != null || settingsOpen || search.isOpen || drawer.isOpen || onFeed
+            setup.source != null || access.plan != null || categoryTask != null || categoryMenu != null || editor.menu != null ||
+                stackMenu != null || editor.resizing != null || pickerOpen || sourcesOpen ||
+                openFolder != null || openCategory != null || studio.active || search.isOpen || drawer.isOpen || onFeed
         }
     }
     BackHandler(enabled = backEnabled) {
         when {
             setup.source != null -> setup.close()
+            access.plan != null -> access.close()
             categoryTask != null -> categoryTask = null
             categoryMenu != null -> categoryMenu = null
             editor.menu != null -> editor.menu = null
-            homeMenu != null -> homeMenu = null
             stackMenu != null -> stackMenu = null
             editor.resizing != null -> editor.resizing = null
             pickerOpen -> pickerOpen = false
-            wallpapersOpen -> wallpapersOpen = false
             sourcesOpen -> sourcesOpen = false
             openFolder != null -> closeFolder()
             openCategory != null -> closeCategory()
-            settingsOpen -> settingsOpen = false
+            // Already on its way down, it is only let finish: going back to the wallpapers now
+            // would shrink the sheet while it falls.
+            studio.active -> if (studio.reveal.isOpen) studio.back()
             search.isOpen -> search.close()
             drawer.isOpen -> drawer.close()
             else -> scope.launch { pager.animateScrollToPage(feedPages) }
@@ -504,9 +587,14 @@ fun HomeScreen(
     }
 
     val searchVisible by remember { derivedStateOf { search.progress > 0.02f } }
-    val surfacesEnabled = setup.source == null && !settingsOpen && !pickerOpen && !wallpapersOpen && !sourcesOpen && homeMenu == null && editor.session == null &&
-        editor.menu == null && editor.resizing == null && openFolder == null && openCategory == null && categoryMenu == null && categoryTask == null &&
-        stackMenu == null && reading == null && !onFeed
+    // Whether no sheet, menu, folder or drag has the screen, asked of the states themselves: a
+    // watcher outside composition gets the answer as of now, where the mirror below only hears
+    // of a change at the next frame.
+    fun surfacesFree() = setup.source == null && access.plan == null && !pickerOpen && !sourcesOpen &&
+        !studio.active && editor.session == null && editor.menu == null && editor.resizing == null &&
+        openFolder == null && openCategory == null && categoryMenu == null && categoryTask == null && stackMenu == null &&
+        reading == null
+    val surfacesEnabled = surfacesFree() && !onFeed
     val surfacesEnabledNow = rememberUpdatedState(surfacesEnabled)
     // Whether a finger is on the screen, and how fast and when the last one left it sideways: kept
     // by a touch watcher on the root below, read by the pager's backstop. Not read in composition.
@@ -537,14 +625,15 @@ fun HomeScreen(
         }
     }
     // The drawer's picture of the home screen, taken ahead of time: only while Aevum is in front
-    // and nothing is open, moving or half-turned, so no menu, sheet or folder is ever in it.
+    // and nothing is open, moving or half-turned, so no menu, sheet or folder is ever in it, and
+    // not while icons are still being drawn.
     // Taken a moment after the screen comes to rest, again two seconds later (icons and widgets
     // fill in after a start), then every 45 s while it stays at rest, so it is never too old.
     LaunchedEffect(Unit) {
         snapshotFlow {
             val atRest = resumed && surfacesEnabledNow.value && !pager.isScrollInProgress &&
                 pager.currentPageOffsetFraction == 0f && drawer.progress == 0f && search.progress == 0f &&
-                editor.session == null && editor.menu == null && !onFeedNow.value
+                editor.session == null && editor.menu == null && !onFeedNow.value && !iconsWarming
             if (atRest) behindKey() else null
         }.distinctUntilChanged().collectLatest { key ->
             if (key == null) return@collectLatest
@@ -557,6 +646,32 @@ fun HomeScreen(
                 wait = 45_000L
             }
         }
+    }
+    // Search's permissions, asked for together once: after setup on a new install, at the first
+    // start after the update on an old one. It waits for the copy offer to be over and the home
+    // screen to have rested a moment, so it never rises under a finger or over another sheet.
+    LaunchedEffect(Unit) {
+        if (env.prefs.searchAccessOffered) return@LaunchedEffect
+        // The first run's starting screen waits on the same thing, so the sheet rises over icons.
+        env.repo.apps.first { it.isNotEmpty() }
+        // Asked of the states themselves, not surfacesEnabledNow: that hears of a folder or the copy
+        // offer opening only at the next frame, and a tap lifting just as the wait ends would put
+        // this sheet over what it opened.
+        fun atRest() = setupOfferSettled && resumed && surfacesFree() && !onFeedNow.value &&
+            !fingerDown.value && search.progress == 0f && drawer.progress == 0f && !pager.isScrollInProgress
+        while (true) {
+            snapshotFlow { atRest() }.first { it }
+            // Long enough for the copy sheet to have slid away, so the two scrims never stack.
+            delay(700)
+            if (atRest()) break
+        }
+        // Saved before the sheet opens, as the copy offer is: the app going away with it up must
+        // not bring it back.
+        env.prefs.searchAccessOffered = true
+        // The chips were put away: the user has said not to suggest these.
+        if (env.prefs.searchSourcesHintHidden) return@LaunchedEffect
+        val plan = searchAccessPlan(env.spotlight.permissions()) { env.prefs.askedFor(it.name) }
+        if (!plan.isEmpty) access.open(plan)
     }
     val navBottomPx = with(density) {
         maxOf(
@@ -576,12 +691,13 @@ fun HomeScreen(
     // Glass records the scene to look through only while an overlay that refracts it is open,
     // avoiding double-drawing Workspace on every frame of drawer opens and page swipes.
     val sceneOverlayOpen by remember(
-        openFolder, editor.menu, editor.dragging, homeMenu, categoryMenu, stackMenu, settingsOpen, categoryTask, setup.source,
+        openFolder, editor.menu, editor.dragging, categoryMenu, stackMenu, categoryTask, setup.source, access.plan,
     ) {
         derivedStateOf {
-            // Not search: its glass looks through the wallpaper (the icons have faded), not the scene.
-            openFolder != null || editor.menu != null || editor.dragging || homeMenu != null || categoryMenu != null ||
-                stackMenu != null || settingsOpen || categoryTask != null || setup.source != null
+            // Not search: its glass looks through the wallpaper (the icons have faded), not the
+            // scene. Nor the studio: nothing on its sheet looks through to the home screen.
+            openFolder != null || editor.menu != null || editor.dragging || categoryMenu != null ||
+                stackMenu != null || categoryTask != null || setup.source != null || access.plan != null
         }
     }
 
@@ -630,7 +746,10 @@ fun HomeScreen(
                             val primary = down ?: event.changes.firstOrNull() ?: continue
                             editor.lastPointer = primary.position
                             if (event.changes.size == 1 && primary.changedToDownIgnoreConsumed()) {
-                                // A fresh touch. If it is on a widget, the widget says so right after this.
+                                // A fresh touch. An icon still landing in a folder is not waited
+                                // for: the folder is finished at once, so this touch can open or lift it.
+                                editor.settleMerge()
+                                // If it is on a widget, the widget says so right after this.
                                 editor.widgetTouch = null
                                 start = primary.position
                                 last = start
@@ -777,94 +896,111 @@ fun HomeScreen(
                     }
                 },
         ) {
-            // The scene: everything glass can see through to, on top of the wallpaper.
-            HomeScene(homeGlass, sceneOverlayOpen) {
-                FeedRevealBackdrop(frost, feedReveal)
-                Workspace(
-                    layout = layout,
-                    apps = appsByKey,
-                    pager = pager,
-                    pagesPerScreen = pagesPerScreen,
-                    feedPages = feedPages,
-                    feedReveal = feedReveal,
-                    feed = {
-                        FeedPage(
-                            mode = leftPage,
-                            listState = feedList,
-                            wide = wide,
-                            frosted = frost,
-                            editor = editor,
-                            sourcesOpen = sourcesOpen,
-                            onSourcesOpenChange = { sourcesOpen = it },
-                            onOpen = { request -> if (reading == null) reading = request },
-                            reading = { reading?.item?.key },
-                            snapshot = readerSnapshot,
-                            onAddWidget = {
-                                pickerPackage = null
-                                pickerForStack = true
-                                pickerOpen = true
+            // The home screen itself, which the studio draws small: it all shrinks together, the
+            // dock and the dimming with the pages, and what comes after (the launcher, search,
+            // every sheet) stays full size over it.
+            Box(Modifier.fillMaxSize().studioPreview(studio, { wallpaper }, { frost }, skin, editor, { layout })) {
+                // The scene: everything glass can see through to, on top of the wallpaper. In a
+                // layer of its own, so a frame of the studio draws it small as it is, instead of
+                // recording it again and giving the dock's glass a new picture to refract.
+                Box(Modifier.fillMaxSize().graphicsLayer()) {
+                    HomeScene(homeGlass, sceneOverlayOpen) {
+                        FeedRevealBackdrop(frost, feedReveal)
+                        Workspace(
+                            layout = layout,
+                            apps = appsByKey,
+                            pager = pager,
+                            pagesPerScreen = pagesPerScreen,
+                            feedPages = feedPages,
+                            feedReveal = feedReveal,
+                            feed = {
+                                FeedPage(
+                                    mode = leftPage,
+                                    listState = feedList,
+                                    wide = wide,
+                                    frosted = frost,
+                                    editor = editor,
+                                    sourcesOpen = sourcesOpen,
+                                    onSourcesOpenChange = { sourcesOpen = it },
+                                    onOpen = { request -> if (reading == null) reading = request },
+                                    reading = { reading?.item?.key },
+                                    snapshot = readerSnapshot,
+                                    onAddWidget = {
+                                        pickerPackage = null
+                                        pickerForStack = true
+                                        pickerOpen = true
+                                    },
+                                    onStackMenu = { widget, bounds -> stackMenu = widget to bounds },
+                                )
                             },
-                            onStackMenu = { widget, bounds -> stackMenu = widget to bounds },
+                            editor = editor,
+                            openFolderId = openFolder?.id,
+                            actions = actions,
+                            onLongPressEmpty = {
+                                // Not while search or the launcher is part-way out: the press is
+                                // the end of a pull, not a request.
+                                if (search.progress == 0f && drawer.progress == 0f) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    // From the left page, to the first home page: that is what
+                                    // the studio shows small and what its settings change.
+                                    if (onFeedNow.value) scope.launch { pager.animateScrollToPage(feedPagesNow.value) }
+                                    studio.open()
+                                }
+                            },
+                            modifier = Modifier.graphicsLayer {
+                                val d = drawer.progress.coerceIn(0f, 1f)
+                                val s = search.progress.coerceIn(0f, 1f)
+                                // Material You also sinks the page back a little under search.
+                                val scale = homeScaleUnderSearch(s)
+                                scaleX = scale
+                                scaleY = scale
+                                // Icons and widgets fade as search is pulled down, as the dock does
+                                // and as they do under the rising launcher. A layer property:
+                                // nothing re-records.
+                                alpha = ((1f - d) * (1f - 1.6f * s).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+                            },
                         )
-                    },
-                    editor = editor,
-                    openFolderId = openFolder?.id,
-                    actions = actions,
-                    onLongPressEmpty = { at ->
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        homeMenu = at
-                    },
-                    modifier = Modifier.graphicsLayer {
-                        val d = drawer.progress.coerceIn(0f, 1f)
-                        val s = search.progress.coerceIn(0f, 1f)
-                        // Material You also sinks the page back a little under search.
-                        val scale = homeScaleUnderSearch(s)
-                        scaleX = scale
-                        scaleY = scale
-                        // Icons and widgets fade as search is pulled down, as the dock does and as
-                        // they do under the rising launcher. A layer property: nothing re-records.
-                        alpha = ((1f - d) * (1f - 1.6f * s).coerceIn(0f, 1f)).coerceIn(0f, 1f)
-                    },
-                )
-            }
+                    }
+                }
 
-            // Dim the home screen under search and the rising drawer.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .drawBehind {
-                        val s = search.progress.coerceIn(0f, 1f)
-                        val d = drawer.progress.coerceIn(0f, 1f)
-                        val dim = homeDimAlpha(s, d, skin)
-                        if (dim > 0f) drawRect(Color.Black, alpha = dim)
-                    },
-            )
-            if (searchVisible) {
+                // Dim the home screen under search and the rising drawer.
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { search.close() },
+                        .drawBehind {
+                            val s = search.progress.coerceIn(0f, 1f)
+                            val d = drawer.progress.coerceIn(0f, 1f)
+                            val dim = homeDimAlpha(s, d, skin)
+                            if (dim > 0f) drawRect(Color.Black, alpha = dim)
+                        },
+                )
+                if (searchVisible) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { search.close() },
+                    )
+                }
+
+                // Under the launcher: the sheet slides over it while it stays put and fades out.
+                Dock(
+                    layout = layout,
+                    apps = appsByKey,
+                    editor = editor,
+                    openFolderId = openFolder?.id,
+                    actions = actions,
+                    pagesPerScreen = pagesPerScreen,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    layerBlock = {
+                        val d = drawer.progress.coerceIn(0f, 1f)
+                        val other = max(search.progress, feedReveal()).coerceIn(0f, 1f)
+                        val fade = (1f - 1.6f * other).coerceIn(0f, 1f) * (1f - d)
+                        alpha = fade
+                        // Off screen once gone, so it cannot take touches meant for what is over it.
+                        translationY = if (fade <= 0.001f || feedReveal() >= 1f) size.height * 3f else other * 36.dp.toPx()
+                    },
                 )
             }
-
-            // Under the launcher: the sheet slides over it while it stays put and fades out.
-            Dock(
-                layout = layout,
-                apps = appsByKey,
-                editor = editor,
-                openFolderId = openFolder?.id,
-                actions = actions,
-                pagesPerScreen = pagesPerScreen,
-                modifier = Modifier.align(Alignment.BottomCenter),
-                layerBlock = {
-                    val d = drawer.progress.coerceIn(0f, 1f)
-                    val other = max(search.progress, feedReveal()).coerceIn(0f, 1f)
-                    val fade = (1f - 1.6f * other).coerceIn(0f, 1f) * (1f - d)
-                    alpha = fade
-                    // Off screen once gone, so it cannot take touches meant for what is over it.
-                    translationY = if (fade <= 0.001f || feedReveal() >= 1f) size.height * 3f else other * 36.dp.toPx()
-                },
-            )
 
             AppDrawer(
                 state = drawer,
@@ -960,29 +1096,42 @@ fun HomeScreen(
             DragOverlay(editor, appsByKey)
 
             editor.menu?.let { menu ->
-                val entry = (menu.visual as? DragVisual.App)?.entry
+                val app = menu.visual as? DragVisual.App
+                val entry = app?.entry
                 // The app's own quick actions come first, with its icons, as on a Pixel.
                 val densityDpi = LocalContext.current.resources.displayMetrics.densityDpi
+                // With an icon theme, dressed as the app's own icon is, so the menu is not the one
+                // thing left in colour; as its mini, since at this size light and shadow only blur.
+                val shortcutStyle = app?.style?.mini()?.takeIf { it.theme != IconTheme.Off }
+                val shortcutPx = with(density) { MENU_ICON.roundToPx() }
                 // Looked up off the main thread (it asks the system, and loads icons); the menu
                 // opens as soon as they are in, a few milliseconds later.
-                var loaded by remember(menu) { mutableStateOf<List<Pair<ShortcutInfo, ImageBitmap?>>?>(if (entry == null) emptyList() else null) }
+                var loaded by remember(menu) { mutableStateOf<List<MenuShortcut>?>(if (entry == null) emptyList() else null) }
                 LaunchedEffect(menu) {
                     if (entry == null) return@LaunchedEffect
                     loaded = withContext(Dispatchers.IO) {
                         env.repo.shortcuts(entry).map { sc ->
-                            val icon = env.repo.shortcutIcon(sc, densityDpi)?.let { d ->
-                                runCatching { d.toBitmap(72, 72).asImageBitmap() }.getOrNull()
+                            val d = env.repo.shortcutIcon(sc, densityDpi)
+                            // A conversation's icon is the person's photo: themed, a face turns into a
+                            // blot of colour or a grey snapshot, so it keeps its own colours as other photos do.
+                            val style = shortcutStyle?.takeUnless { d == null || isPerson(sc, d) }
+                            val icon = d?.let {
+                                if (style != null) {
+                                    env.icons.renderDrawable(it, sc.`package`, iconShape, shortcutPx, style)
+                                } else {
+                                    runCatching { env.icons.drawLocked(sc.`package`) { it.toBitmap(72, 72) }.asImageBitmap() }.getOrNull()
+                                }
                             }
-                            sc to icon
+                            MenuShortcut(sc, icon, themed = style != null)
                         }
                     }
                 }
                 val shortcuts = loaded.orEmpty()
                 val entries = buildList {
-                    shortcuts.forEach { (sc, icon) ->
+                    shortcuts.forEach { (sc, icon, themed) ->
                         // The long label when it fits ("Start stopwatch", not just "Start"), as Pixels do.
                         val label = sc.longLabel?.toString()?.takeIf { it.isNotBlank() && it.length <= 24 } ?: (sc.shortLabel ?: sc.longLabel ?: "").toString()
-                        add(MenuEntry(label, icon = icon) { onShortcut(sc, menu.anchor) })
+                        add(MenuEntry(label, icon = icon, iconBleeds = themed) { onShortcut(sc, menu.anchor) })
                     }
                     val source = menu.source
                     if (entry != null) {
@@ -1050,23 +1199,6 @@ fun HomeScreen(
 
             stackMenu?.let { (widget, anchor) -> StackWidgetMenu(widget, anchor, onEdit = onEditWidget) { stackMenu = null } }
 
-            homeMenu?.let { at ->
-                ItemMenuPopup(
-                    anchor = Rect(at, Size(1f, 1f)),
-                    entries = listOf(
-                        MenuEntry("Add widget") {
-                            pickerPackage = null
-                            pickerForStack = false
-                            pickerOpen = true
-                        },
-                        MenuEntry("Wallpaper") { wallpapersOpen = true },
-                        MenuEntry("Home settings") { settingsOpen = true },
-                    ),
-                    dismissible = true,
-                    onDismiss = { homeMenu = null },
-                )
-            }
-
             reading?.let { request ->
                 key(request) {
                     ArticleReader(
@@ -1083,24 +1215,35 @@ fun HomeScreen(
                 }
             }
 
-            SettingsSheet(
-                visible = settingsOpen,
-                onDismiss = { settingsOpen = false },
+            // Under the sheets it leads on to, so the one it opens takes touches at once while
+            // the studio is still on its way down.
+            Studio(
+                studio = studio,
+                frosted = frost,
+                // The studio stays up behind the photo picker; if Android stops Aevum for it, the
+                // studio is put away as everything is.
+                onPickPhoto = { wallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 onOpenWidgets = {
-                    settingsOpen = false
+                    studio.close()
                     pickerPackage = null
-                    pickerForStack = onFeed
+                    pickerForStack = false
                     pickerOpen = true
                 },
-                onRequestHomeRole = onRequestHomeRole,
-                onOpenWallpapers = {
-                    settingsOpen = false
-                    wallpapersOpen = true
+                onAllowNetwork = {
+                    // Switched back on since the picture was turned down (from the system's
+                    // settings, say): no need to ask.
+                    val waiting = (env.applier.state as? ApplyState.NeedsNetwork)?.picture
+                    if (waiting != null && env.feed.networkAllowed()) {
+                        env.applier.apply(waiting)
+                    } else {
+                        askForNetwork.launch(Manifest.permission.INTERNET)
+                    }
                 },
                 onCopySetup = { source ->
-                    settingsOpen = false
+                    studio.close()
                     setup.open(source, replacing = true)
                 },
+                onRequestHomeRole = onRequestHomeRole,
             )
 
             WidgetPicker(
@@ -1115,17 +1258,8 @@ fun HomeScreen(
                 onDismiss = { pickerOpen = false },
             )
 
-            WallpaperGallery(
-                visible = wallpapersOpen,
-                frosted = frost,
-                onPickPhoto = {
-                    wallpapersOpen = false
-                    wallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                },
-                onPreview = { wallpaperPreview = it },
-                onDismiss = { wallpapersOpen = false },
-            )
-
+            // Always composed, shown or not: Android's answer to its request has to find it here.
+            SearchAccessSheet(access)
             SetupCopySheet(setup)
         }
     }
@@ -1170,3 +1304,13 @@ private suspend fun captureSoftened(window: android.view.Window): ImageBitmap? {
         }
     }
 }
+
+/**
+ * Whether [sc] stands for a person rather than one of its app's actions: a conversation a
+ * messaging app published, whose icon is that person's photo or letter tile. Not every app files
+ * its conversations as such, but a photo handed over as an adaptive bitmap arrives with no
+ * background layer, where an action's adaptive artwork keeps one and so stays themed.
+ */
+private fun isPerson(sc: ShortcutInfo, icon: Drawable): Boolean =
+    ShortcutInfo.SHORTCUT_CATEGORY_CONVERSATION in sc.categories.orEmpty() ||
+        (icon is AdaptiveIconDrawable && icon.background == null && icon.monochrome == null && icon.foreground is BitmapDrawable)

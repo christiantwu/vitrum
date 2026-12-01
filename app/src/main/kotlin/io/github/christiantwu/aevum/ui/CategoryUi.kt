@@ -97,6 +97,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.christiantwu.aevum.LocalAevum
 import io.github.christiantwu.aevum.data.AppCategory
 import io.github.christiantwu.aevum.data.AppEntry
+import io.github.christiantwu.aevum.icons.IconStyle
 import io.github.christiantwu.aevum.data.Categories
 import io.github.christiantwu.aevum.data.ProfileKind
 import kotlin.math.roundToInt
@@ -151,7 +152,7 @@ fun CategoryFolderCard(
     onOpen: (Rect) -> Unit,
     onMenu: ((Rect) -> Unit)?,
     onLaunch: (AppEntry, Rect) -> Unit,
-    onLongPress: (AppEntry, Rect) -> Unit,
+    onLongPress: (AppEntry, Rect, IconStyle) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val env = LocalAevum.current
@@ -217,7 +218,7 @@ fun CategoryFolderCard(
 /** What a card's icons do when touched; a preview without these (the one that zooms) is a picture. */
 private class PreviewTaps(
     val onApp: (AppEntry, Rect) -> Unit,
-    val onAppLongPress: (AppEntry, Rect) -> Unit,
+    val onAppLongPress: (AppEntry, Rect, IconStyle) -> Unit,
     val onCluster: () -> Unit,
     val onClusterLongPress: (() -> Unit)?,
     val clusterLabel: String,
@@ -245,7 +246,7 @@ private fun Modifier.pressable(
 
 /** One of a card's large icons: opens its app, from where it is. */
 @Composable
-private fun PreviewIcon(app: AppEntry, size: Dp, style: io.github.christiantwu.aevum.icons.IconStyle, taps: PreviewTaps?) {
+private fun PreviewIcon(app: AppEntry, size: Dp, style: IconStyle, taps: PreviewTaps?) {
     if (taps == null) {
         IconImage(app, size, style = style)
         return
@@ -258,7 +259,7 @@ private fun PreviewIcon(app: AppEntry, size: Dp, style: io.github.christiantwu.a
             .onPlaced { spot.coordinates = it }
             .pressable(
                 onClick = { taps.onApp(app, spot.bounds()) },
-                onLongClick = { taps.onAppLongPress(app, spot.bounds()) },
+                onLongClick = { taps.onAppLongPress(app, spot.bounds(), style) },
                 label = app.label,
             ),
         style = style,
@@ -302,7 +303,8 @@ private fun CategoryPreviewGrid(apps: List<AppEntry>, modifier: Modifier = Modif
                         apps.size == 4 -> PreviewIcon(apps[3], cell, iconStyle, taps)
                         apps.size > 4 -> {
                             val overflow = apps.drop(3).take(4)
-                            val plain = io.github.christiantwu.aevum.icons.IconStyle.Plain
+                            // The theme of the large icons beside them, without what only blurs at this size.
+                            val mini = iconStyle.mini()
                             Column(
                                 // The cluster is the way in: the whole corner takes the tap.
                                 Modifier
@@ -315,12 +317,12 @@ private fun CategoryPreviewGrid(apps: List<AppEntry>, modifier: Modifier = Modif
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(miniGap)) {
-                                    overflow.getOrNull(0)?.let { IconImage(it, miniIcon, style = plain) } ?: Spacer(Modifier.size(miniIcon))
-                                    overflow.getOrNull(1)?.let { IconImage(it, miniIcon, style = plain) } ?: Spacer(Modifier.size(miniIcon))
+                                    overflow.getOrNull(0)?.let { IconImage(it, miniIcon, style = mini) } ?: Spacer(Modifier.size(miniIcon))
+                                    overflow.getOrNull(1)?.let { IconImage(it, miniIcon, style = mini) } ?: Spacer(Modifier.size(miniIcon))
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(miniGap)) {
-                                    overflow.getOrNull(2)?.let { IconImage(it, miniIcon, style = plain) } ?: Spacer(Modifier.size(miniIcon))
-                                    overflow.getOrNull(3)?.let { IconImage(it, miniIcon, style = plain) } ?: Spacer(Modifier.size(miniIcon))
+                                    overflow.getOrNull(2)?.let { IconImage(it, miniIcon, style = mini) } ?: Spacer(Modifier.size(miniIcon))
+                                    overflow.getOrNull(3)?.let { IconImage(it, miniIcon, style = mini) } ?: Spacer(Modifier.size(miniIcon))
                                 }
                             }
                         }
@@ -345,7 +347,7 @@ fun BoxScope.CategoryFolderOverlay(
     wide: Boolean,
     progress: () -> Float,
     onLaunch: (AppEntry, Rect) -> Unit,
-    onLongPress: (AppEntry, Rect) -> Unit,
+    onLongPress: (AppEntry, Rect, IconStyle) -> Unit,
     onMenu: ((AppCategory, Rect) -> Unit)?,
     onDismiss: () -> Unit,
 ) {

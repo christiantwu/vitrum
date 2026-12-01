@@ -259,6 +259,24 @@ class HomeLayoutTest {
         }
     }
 
+    /**
+     * What Home settings' grid steps rely on: each step starts from the layout the visit began
+     * with, so stepping back to its size gives that layout itself, while growing the narrower
+     * result would leave the moved icons where they landed.
+     */
+    @Test fun `stepping back to the starting grid restores every icon, growing the narrower one does not`() {
+        val start = HomeLayout(
+            desktop = listOf(Placed(app(1), 0, 0, 1), Placed(app(2), 0, 3, 1), Placed(app(3), 0, 3, 4)),
+            nextId = 100,
+            columns = 4,
+            rows = 7,
+        )
+        val narrower = start.resized(3, 7)
+        assertTrue(narrower.placement(2)!!.col < 3)
+        assertSame(start, start.resized(4, 7))
+        assertTrue(narrower.resized(4, 7).desktop.toSet() != start.desktop.toSet())
+    }
+
     @Test fun `a full page spills onto a new page when the grid shrinks`() {
         val full = HomeLayout(
             desktop = (1 until GRID_ROWS).flatMap { r -> (0 until GRID_COLUMNS).map { c -> Placed(app((r * 10 + c).toLong()), 0, c, r) } },

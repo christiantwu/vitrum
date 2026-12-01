@@ -11,9 +11,12 @@ import io.github.christiantwu.aevum.data.HomeItem
 import io.github.christiantwu.aevum.data.HomeLayout
 import io.github.christiantwu.aevum.data.PLACEHOLDER_WIDGET_ID
 import io.github.christiantwu.aevum.data.Placed
+import io.github.christiantwu.aevum.data.SEARCH_ACCESS_OFFERED
+import io.github.christiantwu.aevum.data.SETUP_OFFER_DONE
 import io.github.christiantwu.aevum.data.StackWidget
 import io.github.christiantwu.aevum.data.WidgetItem
 import io.github.christiantwu.aevum.data.mergeLaunchLogs
+import io.github.christiantwu.aevum.icons.IconTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -136,6 +139,31 @@ class SetupTransformTest {
         assertEquals(setOf(clock), copied.seen)
         assertEquals(3L, copied.nextId)
         assertTrue(copied.seeded)
+    }
+
+    @Test fun `what each app has asked and offered stays with it, and settings are served`() {
+        assertTrue(SetupContract.neverCopy(SEARCH_ACCESS_OFFERED))
+        assertTrue(SetupContract.neverCopy(SETUP_OFFER_DONE))
+        assertTrue(SetupContract.neverCopy("asked_Contacts"))
+        assertTrue(SetupContract.neverCopy("search_sources_hint_hidden"))
+        assertFalse(SetupContract.neverCopy("icon_shape"))
+        assertFalse(SetupContract.neverCopy("icon_theme"))
+    }
+
+    @Test fun `a saved icon theme is served as it is`() {
+        for (theme in IconTheme.entries) {
+            val served = SetupContract.servedPrefs(mapOf("icon_theme" to theme.name, "themed_icons" to false), fresh = false)
+            assertEquals(theme.name, served["icon_theme"])
+        }
+    }
+
+    @Test fun `a fresh install with nothing saved serves its icons as their apps drew them`() {
+        assertEquals(IconTheme.Off.name, SetupContract.servedPrefs(emptyMap<String, Any>(), fresh = true)["icon_theme"])
+    }
+
+    @Test fun `what stays with this app is not served alongside the icon theme`() {
+        val served = SetupContract.servedPrefs(mapOf("asked_Contacts" to true, SETUP_OFFER_DONE to true, "icon_shape" to "Circle"), fresh = false)
+        assertEquals(setOf("icon_shape", "icon_theme"), served.keys)
     }
 
     @Test fun `launch logs merge in time order, each line once`() {

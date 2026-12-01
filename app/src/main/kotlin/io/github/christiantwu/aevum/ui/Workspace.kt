@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -73,11 +74,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -85,6 +88,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -101,9 +105,11 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import io.github.christiantwu.aevum.data.AppEntry
 import io.github.christiantwu.aevum.data.AppItem
 import io.github.christiantwu.aevum.data.DropTarget
@@ -113,6 +119,7 @@ import io.github.christiantwu.aevum.data.HomeLayout
 import io.github.christiantwu.aevum.data.WidgetItem
 import io.github.christiantwu.aevum.data.spanX
 import io.github.christiantwu.aevum.data.spanY
+import io.github.christiantwu.aevum.icons.IconCache
 import kotlin.math.roundToInt
 
 /** What home-screen items can do; bundled so it threads through the grid as one stable value. */
@@ -149,7 +156,7 @@ fun Workspace(
     editor: HomeEditor,
     openFolderId: Long?,
     actions: HomeActions,
-    onLongPressEmpty: (Offset) -> Unit,
+    onLongPressEmpty: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -168,7 +175,7 @@ fun Workspace(
         )
     }
 
-    Box(modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onLongPress = { at -> onLongPressEmpty(at) }) }) {
+    Box(modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onLongPress = { onLongPressEmpty() }) }) {
         HorizontalPager(
             state = pager,
             modifier = Modifier.fillMaxSize().onGloballyPositioned { pagerBounds = it.boundsInWindow() },
@@ -236,22 +243,7 @@ private fun PageGrid(
         val cellWidth = with(density) { cellW.toDp() }
         val cellHeight = with(density) { cellH.toDp() }
 
-        // Where the icon in the air would land.
-        val target = editor.target
-        if (target is DropTarget.Cell && target.page == page) {
-            val spanX = editor.session?.spanX ?: 1
-            val spanY = editor.session?.spanY ?: 1
-            val wide = spanX > 1 || spanY > 1
-            Box(
-                Modifier
-                    .offset { IntOffset(inset + target.col * cellW, target.row * cellH) }
-                    .size(cellWidth * spanX, cellHeight * spanY)
-                    .padding(horizontal = if (wide) 6.dp else 10.dp, vertical = if (wide) 6.dp else 14.dp)
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(skin.outline.copy(alpha = 0.12f))
-                    .border(1.5.dp, skin.outline.copy(alpha = 0.55f), RoundedCornerShape(26.dp)),
-            )
-        }
+        DropCellMark(page, editor, inset, cellW, cellH, cellWidth, cellHeight)
 
         layout.desktop.forEach { placed ->
             if (placed.page == page) {
@@ -279,6 +271,34 @@ private fun PageGrid(
     }
 }
 
+/**
+ * Where the icon in the air would land on this page. On its own so that the drop target changing,
+ * as it does all through a drag, rebuilds this mark and not the page's whole grid.
+ */
+@Composable
+private fun DropCellMark(page: Int, editor: HomeEditor, inset: Int, cellW: Int, cellH: Int, cellWidth: Dp, cellHeight: Dp) {
+    val target = editor.target
+    if (target is DropTarget.Cell && target.page == page) {
+        val spanX = editor.session?.spanX ?: 1
+        val spanY = editor.session?.spanY ?: 1
+        val wide = spanX > 1 || spanY > 1
+        Box(
+            Modifier
+                .offset { IntOffset(inset + target.col * cellW, target.row * cellH) }
+                .size(cellWidth * spanX, cellHeight * spanY)
+                .padding(horizontal = if (wide) 6.dp else 10.dp, vertical = if (wide) 6.dp else 14.dp)
+                .clip(RoundedCornerShape(26.dp))
+                .background(skin.outline.copy(alpha = 0.12f))
+                .border(1.5.dp, skin.outline.copy(alpha = 0.55f), RoundedCornerShape(26.dp)),
+        )
+    }
+}
+
+/**
+ * One item of the home screen or dock, and its part in a drag. An app held over it means "into
+ * it": behind an app a folder's plate grows out, a small folder's face grows, a large folder
+ * swells a little. A drop then lands on the folder's face (see [MergeLanding]).
+ */
 @Composable
 private fun HomeItemView(
     item: HomeItem,
@@ -290,16 +310,67 @@ private fun HomeItemView(
     cellWidth: Dp? = null,
     cellHeight: Dp? = null,
 ) {
-    val hidden = editor.hiddenId == item.id || openFolderId == item.id
-    val receiving = (editor.target as? DropTarget.Merge)?.targetId == item.id
-    val scale by animateFloatAsState(if (receiving) 1.2f else 1f, spring(dampingRatio = 0.6f, stiffness = 500f), label = "merge")
+    val id = item.id
+    // Named once, so an app's icon and the ghost of it that turns into a folder cannot differ.
+    val style = skin.iconAccent
+    // The drag's state is the same for every item; through this only the ones it concerns rebuild.
+    val role by remember(id, editor) { derivedStateOf { editor.role(id) } }
+    val hidden = (role and ROLE_HIDDEN) != 0 || openFolderId == id
+    val receiving = (role and ROLE_RECEIVING) != 0
+    val arrival = if ((role and ROLE_ARRIVING) != 0) editor.merging?.takeIf { it.fits(item) } else null
+    val hover = animateFloatAsState(if (receiving) 1f else 0f, MergeHoverSpring, label = "merge")
+    // Whether a plate is still closing after the app has moved on. Held from the app arriving
+    // until the plate has closed, not read off how far it has grown: an app that only brushes
+    // past leaves a plate that has barely started but is still gathering speed, and a line on
+    // its size alone took that plate away, put it back a frame later and took it away again.
+    var closing by remember { mutableStateOf(false) }
+    val large = (item as? FolderItem)?.large == true
+    val ring = !large && (receiving || closing)
+    val grow: (() -> Float)? = if (ring || (!large && arrival != null)) {
+        { 1f + MERGE_GROW * (hover.value + (arrival?.plateGrow() ?: 0f)) }
+    } else {
+        null
+    }
     Box(
         Modifier.graphicsLayer {
             alpha = if (hidden) 0f else 1f
-            scaleX = scale
-            scaleY = scale
+            // A large folder already reaches its neighbours: it only swells enough to be seen.
+            val s = if (large) 1f + 0.04f * hover.value else 1f
+            scaleX = s
+            scaleY = s
         },
     ) {
+        if (ring) {
+            LaunchedEffect(receiving) {
+                if (receiving) {
+                    closing = true
+                } else {
+                    // Closed far enough that nothing of it shows past the icon, and below this
+                    // the spring's last rebound never brings it back into view.
+                    snapshotFlow { hover.value <= 0.02f }.first { it }
+                    closing = false
+                }
+            }
+            val spot = remember { IconPosition() }
+            if (receiving) {
+                DisposableEffect(spot) {
+                    val mine = MergeReceiver(id, hover, spot)
+                    editor.receiver = mine
+                    onDispose { if (editor.receiver === mine) editor.receiver = null }
+                }
+            }
+            // Exactly over the icon, which is the first child of the item's column and centred in
+            // it. Behind an app this is the folder's plate growing out from under it; over a
+            // folder it draws nothing and only tells a drop where the face is. Its position is
+            // taken outside the plate's scaling: the icon's own box, whatever the plate has grown to.
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .onPlaced { spot.coordinates = it }
+                    .size(LocalIconSize.current)
+                    .then(if (item is AppItem) Modifier.folderGlyphPlate(grow) else Modifier),
+            )
+        }
         when (item) {
             is AppItem -> {
                 val entry = apps[item.appKey]
@@ -309,31 +380,64 @@ private fun HomeItemView(
                         onLaunch = { e, bounds -> actions.launch(e, bounds, "home") },
                         showLabel = showLabel,
                         trackHomeBounds = true,
-                        onLongPress = { e, bounds -> editor.begin(DragSource.Existing(item.id), DragVisual.App(e), bounds) },
+                        style = style,
+                        onLongPress = { e, bounds, lifted -> editor.begin(DragSource.Existing(item.id), DragVisual.App(e, lifted), bounds) },
                     )
                 }
             }
-            is FolderItem -> if (cellWidth != null && cellHeight != null) {
-                AnimatedHomeFolder(
-                    folder = item,
-                    apps = remember(item, apps) { item.apps.mapNotNull { apps[it.appKey] } },
-                    cellWidth = cellWidth,
-                    cellHeight = cellHeight,
-                    showLabel = showLabel,
-                    onLaunch = { app, bounds -> actions.launch(app, bounds, "folder") },
-                    onOpen = { bounds, page -> actions.openFolder(item.id, bounds, page) },
-                    onLongPress = { bounds, page ->
-                        editor.begin(DragSource.Existing(item.id), DragVisual.Folder(item, page), bounds, spanX = item.spanX, spanY = item.spanY)
-                    },
-                )
-            } else {
-                FolderIcon(
-                    folder = item,
-                    apps = remember(item, apps) { item.apps.mapNotNull { apps[it.appKey] } },
-                    onOpen = { bounds -> actions.openFolder(item.id, bounds, 0) },
-                    onLongPress = { bounds -> editor.begin(DragSource.Existing(item.id), DragVisual.Folder(item), bounds) },
-                    showLabel = showLabel,
-                )
+            is FolderItem -> {
+                val entries = remember(item, apps) { item.apps.mapNotNull { apps[it.appKey] } }
+                // An app that cannot be shown leaves the face one short of the layout's numbering.
+                val arriving = arrival?.takeIf { entries.size == item.apps.size }
+                if (cellWidth != null && cellHeight != null) {
+                    AnimatedHomeFolder(
+                        folder = item,
+                        apps = entries,
+                        cellWidth = cellWidth,
+                        cellHeight = cellHeight,
+                        showLabel = showLabel,
+                        onLaunch = { app, bounds -> actions.launch(app, bounds, "folder") },
+                        onOpen = { bounds, page -> actions.openFolder(item.id, bounds, page) },
+                        onLongPress = { bounds, page ->
+                            editor.begin(DragSource.Existing(item.id), DragVisual.Folder(item, page), bounds, spanX = item.spanX, spanY = item.spanY)
+                        },
+                        grow = grow,
+                        arrival = arriving,
+                    )
+                } else {
+                    FolderIcon(
+                        folder = item,
+                        apps = entries,
+                        onOpen = { bounds -> actions.openFolder(item.id, bounds, 0) },
+                        onLongPress = { bounds -> editor.begin(DragSource.Existing(item.id), DragVisual.Folder(item), bounds) },
+                        showLabel = showLabel,
+                        grow = grow,
+                        arrival = arriving,
+                    )
+                }
+                val made = arriving?.takeIf { it.madeFrom != null }
+                if (made != null) {
+                    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+                    // The app the folder was made around, where its own icon was a frame ago,
+                    // shrinking into its place on the face. Touches pass through it to the folder.
+                    IconGhost(
+                        entries[0],
+                        showLabel,
+                        style,
+                        iconLayer = {
+                            val p = made.progress.value
+                            val s = lerp(1f, FOLDER_MINI, p)
+                            scaleX = s
+                            scaleY = s
+                            translationX = folderSlotDx(0, size.width, rtl) * p
+                            translationY = folderSlotDy(0, made.count, size.width) * p
+                            alpha = made.flyerAlpha()
+                            // An offscreen buffer would cut the icon's shadow off at its box.
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                        },
+                        labelAlpha = { made.oldLabelAlpha() },
+                    )
+                }
             }
             is WidgetItem -> WidgetView(item, editor)
         }
@@ -354,6 +458,8 @@ private fun AnimatedHomeFolder(
     onLaunch: (AppEntry, Rect) -> Unit,
     onOpen: (Rect, Int) -> Unit,
     onLongPress: (Rect, Int) -> Unit,
+    grow: (() -> Float)? = null,
+    arrival: MergeLanding? = null,
 ) {
     val morph by animateFloatAsState(if (folder.large) 1f else 0f, FolderMorphSpring, label = "folderMorph")
     when {
@@ -363,6 +469,8 @@ private fun AnimatedHomeFolder(
             onOpen = { bounds -> onOpen(bounds, 0) },
             onLongPress = { bounds -> onLongPress(bounds, 0) },
             showLabel = showLabel,
+            grow = grow,
+            arrival = arrival,
         )
         morph >= 0.998f && folder.large -> LargeFolder(
             folder = folder,
@@ -413,8 +521,8 @@ private fun AnimatedHomeFolder(
                         // Compact 2×2 preview scales up and fades out as the folder enlarges.
                         val smallAlpha = (1f - t / 0.45f).coerceIn(0f, 1f)
                         if (smallAlpha > 0.01f) {
-                            val mini = icon * 0.33f
-                            val gap = icon * 0.07f
+                            val mini = icon * FOLDER_MINI
+                            val gap = icon * FOLDER_GAP
                             val s = (plateW / icon).coerceAtLeast(0.01f)
                             Box(
                                 Modifier
@@ -427,9 +535,11 @@ private fun AnimatedHomeFolder(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                                    // As FolderGlyph draws them, so neither end of the morph jumps.
+                                    val miniStyle = skin.iconAccent.mini()
                                     apps.take(4).chunked(2).forEach { row ->
                                         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                                            row.forEach { IconImage(it, mini, style = io.github.christiantwu.aevum.icons.IconStyle.Plain) }
+                                            row.forEach { IconImage(it, mini, style = miniStyle) }
                                             if (row.size == 1) Spacer(Modifier.size(mini))
                                         }
                                     }
@@ -665,7 +775,8 @@ fun Dock(
     // is taken out, and a gap opens where it would be inserted.
     val lifted = if (editor.dragging) editor.draggedId else null
     val items = layout.dock.filter { it.id != lifted }
-    val gap = (editor.target as? DropTarget.Dock)?.index
+    // Only a target in the dock moves anything here; the drag's target changes all over the pages.
+    val gap = remember(editor) { derivedStateOf { (editor.target as? DropTarget.Dock)?.index } }.value
     val slots = (items.size + if (gap != null) 1 else 0).coerceAtLeast(1)
 
     BoxWithConstraints(
@@ -714,19 +825,32 @@ fun DragOverlay(editor: HomeEditor, apps: Map<String, AppEntry>) {
     val width = with(density) { session.origin.width.toDp() }
     val height = with(density) { session.origin.height.toDp() }
     val isLargeFolder = (session.visual as? DragVisual.Folder)?.folder?.large == true
-    val raised = if (session.visual is DragVisual.Widget || isLargeFolder) 1.04f else 1.16f
-    val lift by animateFloatAsState(if (editor.landing) 1f else raised, spring(dampingRatio = 0.6f, stiffness = 500f), label = "lift")
+    val raised = if (session.visual is DragVisual.Widget || isLargeFolder) 1.04f else APP_LIFT
+    // Landing in a folder the icon keeps its lift and shrinks by the landing's own scale instead:
+    // two springs letting go of its size at once would not end at a mini icon's.
+    val settles = editor.landing && editor.merging == null
+    val lift by animateFloatAsState(if (settles) 1f else raised, spring(dampingRatio = 0.6f, stiffness = 500f), label = "lift")
     val icon = LocalIconSize.current
     Box(
         Modifier
             .offset { editor.overlayTopLeft().let { IntOffset(it.x.roundToInt(), it.y.roundToInt()) } }
             .graphicsLayer {
-                scaleX = lift
-                scaleY = lift
+                val s = lift * editor.overlayScale()
+                scaleX = s
+                scaleY = s
+                alpha = editor.overlayAlpha()
+                // An offscreen buffer would cut the icon's shadow off at its box as it fades.
+                compositingStrategy = CompositingStrategy.ModulateAlpha
             },
     ) {
         when (val visual = session.visual) {
-            is DragVisual.App -> IconImage(visual.entry, width)
+            is DragVisual.App -> {
+                // Held over the drawer it keeps the plate it was lifted with. Once it moves the
+                // drawer is gone and it can only land among home's icons, so it takes their plate on
+                // the way: in a slot or a folder's face it would otherwise change colour as it lands.
+                val style = if (editor.dragging) skin.iconAccent else visual.style
+                IconImage(visual.entry, width, style = style)
+            }
             is DragVisual.Folder -> {
                 val entries = remember(visual, apps) { visual.folder.apps.mapNotNull { apps[it.appKey] } }
                 if (visual.folder.large) {
@@ -779,10 +903,18 @@ fun BoxScope.RemoveTarget(editor: HomeEditor) {
     }
 }
 
+/** How large a menu entry's icon is. */
+internal val MENU_ICON = 22.dp
+
 class MenuEntry(
     val label: String,
     val destructive: Boolean = false,
     val icon: ImageBitmap? = null,
+    /**
+     * [icon] is dressed as app icons are, with room around it for a shadow ([IconCache.BLEED]):
+     * it is drawn that much larger, so the icon itself fills its place.
+     */
+    val iconBleeds: Boolean = false,
     /** Draw a hairline above this entry: the line between an app's own actions and Aevum's. */
     val divider: Boolean = false,
     val action: () -> Unit,
@@ -798,7 +930,7 @@ fun ItemMenuPopup(anchor: Rect, entries: List<MenuEntry>, dismissible: Boolean, 
     var size by remember { mutableStateOf(IntSize.Zero) }
     val scope = rememberCoroutineScope()
 
-    // The menu grows out of what was pressed (the finger, or the icon or widget) and shrinks back
+    // The menu grows out of what was pressed (the icon, widget or card) and shrinks back
     // into it when dismissed. 0 is a point at the anchor, 1 the whole menu; the spring overshoots
     // a little on the way in.
     val reveal = remember { Animatable(0f) }
@@ -886,7 +1018,10 @@ fun ItemMenuPopup(anchor: Rect, entries: List<MenuEntry>, dismissible: Boolean, 
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     entry.icon?.let {
-                        Image(it, contentDescription = null, modifier = Modifier.size(22.dp))
+                        Box(Modifier.size(MENU_ICON), contentAlignment = Alignment.Center) {
+                            val side = if (entry.iconBleeds) MENU_ICON * IconCache.BLEED else MENU_ICON
+                            Image(it, contentDescription = null, modifier = Modifier.requiredSize(side))
+                        }
                         Spacer(Modifier.width(12.dp))
                     }
                     Text(
@@ -994,12 +1129,14 @@ fun BoxScope.FolderPanel(
                 if (folder.large) {
                     LargeFolderGrid(entries, page, originWDp, originHDp)
                 } else {
-                    val mini = originWDp * 0.33f
-                    val gap = originWDp * 0.07f
+                    val mini = originWDp * FOLDER_MINI
+                    val gap = originWDp * FOLDER_GAP
+                    // The folder's own face, which this zooms out of.
+                    val miniStyle = current.iconAccent.mini()
                     Column(verticalArrangement = Arrangement.spacedBy(gap)) {
                         entries.take(4).chunked(2).forEach { row ->
                             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                                row.forEach { IconImage(it, mini, style = io.github.christiantwu.aevum.icons.IconStyle.Plain) }
+                                row.forEach { IconImage(it, mini, style = miniStyle) }
                                 if (row.size == 1) Spacer(Modifier.size(mini))
                             }
                         }
@@ -1057,7 +1194,7 @@ fun BoxScope.FolderPanel(
                                             entry,
                                             onLaunch = onLaunch,
                                             onWallpaper = false,
-                                            onLongPress = { e, bounds -> editor.begin(DragSource.Existing(item.id), DragVisual.App(e), bounds) },
+                                            onLongPress = { e, bounds, lifted -> editor.begin(DragSource.Existing(item.id), DragVisual.App(e, lifted), bounds) },
                                             modifier = Modifier.graphicsLayer { alpha = if (editor.hiddenId == item.id) 0f else 1f },
                                         )
                                     }

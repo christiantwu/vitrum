@@ -64,7 +64,43 @@ import io.github.christiantwu.aevum.data.ShortcutHit
 import io.github.christiantwu.aevum.data.SpotlightPermissions
 import io.github.christiantwu.aevum.data.SpotlightResults
 import io.github.christiantwu.aevum.data.formatFileSize
+import io.github.christiantwu.aevum.data.searchSourcesAnswered
+import io.github.christiantwu.aevum.data.searchSourcesIn
 import kotlinx.coroutines.delay
+
+/**
+ * Android's own prompt for the permissions of several sources in one go. A source is noted as
+ * asked once Android has answered. Only a request cut short by Home or by a second request on top
+ * comes back empty and notes nothing; backing out of a prompt comes back with everything refused.
+ * A chip notes that all the same: a refusal Android makes on its own, without showing anything,
+ * looks no different, and a chip left unmarked would then do nothing on every tap. A request for
+ * several sources never asked before passes [answeredOnly], so one Back does not send every chip,
+ * those whose prompt never came up included, to the page in Settings.
+ */
+@Composable
+fun rememberSearchPermissionRequest(
+    answeredOnly: Boolean = false,
+    onResult: (answered: Boolean) -> Unit,
+): (List<SearchSource>) -> Unit {
+    val env = LocalAevum.current
+    val activity = LocalActivity.current
+    val latest = rememberUpdatedState(onResult)
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        val noted = if (answeredOnly && activity != null) {
+            searchSourcesAnswered(result) { activity.shouldShowRequestPermissionRationale(it) }
+        } else {
+            searchSourcesIn(result.keys)
+        }
+        noted.forEach { env.prefs.noteAskedFor(it.name) }
+        latest.value(result.isNotEmpty())
+    }
+    return remember(launcher) {
+        { sources ->
+            val permissions = sources.flatMap { it.permissions.asList() }.toTypedArray()
+            if (permissions.isNotEmpty()) launcher.launch(permissions)
+        }
+    }
+}
 
 /**
  * Asks for what a [SearchSource] needs: Android's own prompt for a permission, Settings for
@@ -75,18 +111,15 @@ fun rememberSearchSourceRequest(onChanged: () -> Unit): (SearchSource) -> Unit {
     val env = LocalAevum.current
     val activity = LocalActivity.current
     val changed = rememberUpdatedState(onChanged)
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { changed.value() }
-    return remember(env, activity, launcher) {
+    val ask = rememberSearchPermissionRequest { changed.value() }
+    return remember(env, activity, ask) {
         { source ->
             when {
                 source == SearchSource.AllFiles -> env.spotlight.openAllFilesPermissionSettings()
                 env.prefs.askedFor(source.name) && activity != null &&
                     source.permissions.none { activity.shouldShowRequestPermissionRationale(it) } ->
                     env.spotlight.openAppPermissionSettings()
-                else -> {
-                    env.prefs.noteAskedFor(source.name)
-                    launcher.launch(source.permissions)
-                }
+                else -> ask(listOf(source))
             }
         }
     }
@@ -106,7 +139,8 @@ fun OnResume(onResume: () -> Unit) {
 
 /**
  * Under search results, while something could be searched that is not yet allowed: one chip per
- * source, and a cross that puts them away for good (Home settings keeps them).
+ * source, and a cross that puts them away for good (Home settings keeps them). The sources are
+ * offered together once after setup ([SearchAccessSheet]); these are for whatever was left then.
  */
 @Composable
 fun SpotlightPermissionStrip(
@@ -119,7 +153,7 @@ fun SpotlightPermissionStrip(
     OnResume(onRefreshPermissions)
     val request = rememberSearchSourceRequest(onRefreshPermissions)
     if (env.prefs.searchSourcesHintHidden) return
-    // All files is a big ask; it lives in Home settings, not under every search.
+    // All files is asked for once after setup and lives in Home settings, not under every search.
     val missing = listOf(SearchSource.Contacts, SearchSource.Media, SearchSource.Calendar).filterNot(permissions::has)
     if (missing.isEmpty()) return
 

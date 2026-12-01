@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -45,6 +46,13 @@ fun glassBlurScale(clarity: Float): Float =
     if (clarity <= 0.5f) 2f + (1f - 2f) * (clarity / 0.5f) else 1f + (0.2f - 1f) * ((clarity - 0.5f) / 0.5f)
 
 /**
+ * The picture the studio's carousel is on, while its preview shows one, for [lensedPlate] to look
+ * through in place of the wallpaper. Asked for while drawing, so a new picture redraws the plates
+ * and rebuilds nothing.
+ */
+val LocalLensCandidate = staticCompositionLocalOf<() -> ImageBitmap?> { { null } }
+
+/**
  * Liquid glass for folders and category cards, drawn in a single pass: a shader samples the
  * wallpaper (sharp, under the blurred copy, as the launcher's sheet does) exactly where it is
  * behind this plate, and bends it near the edges as a lens would. No offscreen layer and no image
@@ -68,6 +76,7 @@ fun Modifier.lensedPlate(
     val frosted by env.wallpaper.frosted.collectAsStateWithLifecycle()
     val clarity = env.prefs.glassClarity
     val window = LocalWindowInfo.current.containerSize
+    val candidate = LocalLensCandidate.current
     val spot = remember { PlateSpot() }
     // As the launcher's sheet: the sharp wallpaper under the blurred one, more of it as it clears.
     val frostAlpha = if (clarity <= 0.5f) 1f else 1f - 0.55f * ((clarity - 0.5f) / 0.5f)
@@ -112,8 +121,12 @@ fun Modifier.lensedPlate(
             val radius = plate.topStart.toPx(size, this).coerceAtMost(size.minDimension / 2f)
             val band = refraction.toPx().coerceAtMost(size.minDimension * 0.25f)
             val bend = depth.toPx().coerceAtMost(size.minDimension * 0.35f)
-            lens.set(size.width, size.height, radius, band, bend, origin.x, origin.y, scaleX, scaleY, frostAlpha)
-            drawOutline(outline, lens.brush)
+            // While the studio's preview shows a picture from its carousel, that picture stands in
+            // for both copies of the wallpaper. It takes over at once rather than with the
+            // preview's fade, which would take two lenses a plate.
+            val paint = candidate()?.let { LensPaint.forPicture(it, window.width, window.height) } ?: lens
+            paint.set(size.width, size.height, radius, band, bend, origin.x, origin.y, scaleX, scaleY, frostAlpha)
+            drawOutline(outline, paint.brush)
             val shade = dim()
             if (shade > 0f) drawOutline(outline, Color.Black.copy(alpha = shade.coerceIn(0f, 1f)))
             drawOutline(outline, tint())
@@ -138,12 +151,29 @@ private class LensPaint private constructor(
     companion object {
         private var shared: LensPaint? = null
 
+        /**
+         * The one for the studio's carousel picture, kept apart from [shared]: a plate composed
+         * while it is showing must still find the wallpaper's ready, not compile it again.
+         */
+        private var picture: LensPaint? = null
+
         /** Drawing happens on the main thread only, so one cached instance needs no locking. */
         fun obtain(sharp: ImageBitmap, frosted: ImageBitmap, windowWidth: Int, windowHeight: Int): LensPaint {
             shared?.let {
                 if (it.sharp === sharp && it.frosted === frosted && it.windowWidth == windowWidth && it.windowHeight == windowHeight) return it
             }
             return LensPaint(sharp, frosted, windowWidth, windowHeight).also { shared = it }
+        }
+
+        /**
+         * One with [image] standing in for both copies, or null if the shader cannot be had. Every
+         * plate asks for it as it draws; the first to draw with a new picture makes it.
+         */
+        fun forPicture(image: ImageBitmap, windowWidth: Int, windowHeight: Int): LensPaint? {
+            picture?.let {
+                if (it.sharp === image && it.windowWidth == windowWidth && it.windowHeight == windowHeight) return it
+            }
+            return runCatching { LensPaint(image, image, windowWidth, windowHeight) }.getOrNull()?.also { picture = it }
         }
     }
 

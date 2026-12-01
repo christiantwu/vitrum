@@ -3,6 +3,7 @@ package io.github.christiantwu.aevum.ui
 import androidx.compose.ui.unit.dp
 import io.github.christiantwu.aevum.share.siblingPackage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Vitrum's own design values, which used to sit beside the Material ones in shared code. */
@@ -36,5 +37,14 @@ class DesignValuesTest {
     @Test fun `the other app is Aevum`() {
         assertEquals("io.github.christiantwu.aevum", siblingPackage("io.github.christiantwu.vitrum"))
         assertEquals("io.github.christiantwu.aevum.debug", siblingPackage("io.github.christiantwu.vitrum.debug"))
+    }
+
+    @Test fun `its page of Home settings is Glass`() {
+        assertEquals("Glass", studioDesignTab().label)
+    }
+
+    @Test fun `the wallpaper rows have something to say`() {
+        assertTrue(wallpaperReleaseConfirm().isNotBlank())
+        assertTrue(wallpaperMissingHint().isNotBlank())
     }
 }

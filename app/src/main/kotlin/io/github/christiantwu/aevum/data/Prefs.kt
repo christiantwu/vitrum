@@ -6,7 +6,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.christiantwu.aevum.icons.IconShape
+import io.github.christiantwu.aevum.icons.IconTheme
+import io.github.christiantwu.aevum.share.HAD_THEMED_ICONS
 import android.os.Bundle
+import java.io.File
 
 /** What sits to the left of the first home page. */
 enum class LeftPage(val label: String) { Off("Off"), Widgets("Widgets"), Feed("Feed") }
@@ -19,8 +22,54 @@ val ICON_SIZE_RANGE = 44f..72f
 /** Saved once this app has offered to copy the other Aevum app's setup: it offers once. */
 internal const val SETUP_OFFER_DONE = "setup_offer_done"
 
+/** Saved once this app has offered search's permissions together, after setup: it offers once. */
+internal const val SEARCH_ACCESS_OFFERED = "search_access_offered"
+
+/** The icon theme saved under [name], or null when there is none or it names no theme this build knows. */
+internal fun iconThemeOrNull(name: String?): IconTheme? = IconTheme.entries.firstOrNull { it.name == name }
+
+/**
+ * The icon theme to start with: the one [saved], or for an install from before there was one,
+ * what it showed then. Only an app that [hadThemedIcons] (Aevum's "Themed icons", on unless
+ * switched off) showed glyphs, and it keeps them, now on every icon. A [fresh] install, with no
+ * home screen saved yet, starts with the icons as their apps drew them.
+ */
+internal fun startingIconTheme(saved: String?, themedIcons: Boolean?, fresh: Boolean, hadThemedIcons: Boolean): IconTheme =
+    iconThemeOrNull(saved) ?: when {
+        fresh || !hadThemedIcons -> IconTheme.Off
+        themedIcons != false -> IconTheme.Wallpaper
+        else -> IconTheme.Off
+    }
+
 class Prefs(context: Context) {
     private val prefs = context.getSharedPreferences("prefs", Context.MODE_PRIVATE)
+
+    // Made before the home screen's store, so a home screen saved here means an install from
+    // before Icon theme, not one this process has just begun.
+    private var _iconTheme by mutableStateOf(
+        startingIconTheme(
+            saved = prefs.getString("icon_theme", null),
+            themedIcons = if (prefs.contains("themed_icons")) prefs.getBoolean("themed_icons", true) else null,
+            fresh = !File(context.filesDir, "home.json").exists(),
+            hadThemedIcons = HAD_THEMED_ICONS,
+        ),
+    )
+
+    /**
+     * What every icon becomes: its own artwork, that artwork in grey, or a glyph in the wallpaper's
+     * palette. Shared by both apps and carried by setup copy.
+     */
+    var iconTheme: IconTheme
+        get() = _iconTheme
+        set(value) {
+            _iconTheme = value
+            prefs.edit().putString("icon_theme", value.name).apply()
+        }
+
+    init {
+        // Decided once and saved, so later builds see the theme this install actually shows.
+        if (prefs.getString("icon_theme", null) != _iconTheme.name) iconTheme = _iconTheme
+    }
 
     private var _iconShape by mutableStateOf(
         iconShapeOf(prefs.getString("icon_shape", null)),
@@ -50,15 +99,6 @@ class Prefs(context: Context) {
         set(value) {
             _drawerOrder = value
             prefs.edit().putString("drawer_order", value.name).apply()
-        }
-
-    private var _themedIcons by mutableStateOf(prefs.getBoolean("themed_icons", true))
-    /** Aevum (Material You) only: apps that offer one get a single-colour icon in its palette. */
-    var themedIcons: Boolean
-        get() = _themedIcons
-        set(value) {
-            _themedIcons = value
-            prefs.edit().putBoolean("themed_icons", value).apply()
         }
 
     private var _iconSize by mutableFloatStateOf(prefs.getFloat("icon_size", DEFAULT_ICON_SIZE))
@@ -128,20 +168,28 @@ class Prefs(context: Context) {
             prefs.edit().putBoolean(SETUP_OFFER_DONE, value).apply()
         }
 
+    /** Whether the sheet that asks for search's permissions together has been offered; it offers once. */
+    var searchAccessOffered: Boolean
+        get() = prefs.getBoolean(SEARCH_ACCESS_OFFERED, false)
+        set(value) {
+            prefs.edit().putBoolean(SEARCH_ACCESS_OFFERED, value).apply()
+        }
+
     /**
      * Takes the other Aevum app's settings (setup copy). The shared ones become what they are there,
-     * a missing one its default; of the settings that belong to a design, only [designKeys] (this
-     * app's own) are taken, and only those the other app has saved. All through the setters, which
-     * the screen watches.
+     * a missing one its default, except the icon theme, which an app from before it existed does
+     * not have: this one keeps its own rather than being reset. Of the settings that belong to a
+     * design, only [designKeys] (this app's own) are taken, and only those the other app has saved.
+     * All through the setters, which the screen watches.
      */
     fun adopt(values: Bundle, designKeys: Set<String>) {
         iconShape = iconShapeOf(values.getString("icon_shape"))
+        iconThemeOrNull(values.getString("icon_theme"))?.let { iconTheme = it }
         leftPage = leftPageOf(values.getString("left_page"))
         drawerOrder = drawerOrderOf(values.getString("drawer_order"))
         iconSize = values.getFloat("icon_size", DEFAULT_ICON_SIZE)
         saveIconSize()
         fun has(key: String) = key in designKeys && values.containsKey(key)
-        if (has("themed_icons")) themedIcons = values.getBoolean("themed_icons")
         if (has("glass_icons")) glassIcons = values.getBoolean("glass_icons")
         if (has("glass_clarity")) {
             glassClarity = values.getFloat("glass_clarity")

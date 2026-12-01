@@ -1,8 +1,9 @@
 # Wallpaper credits
 
-The curated wallpapers in the app's gallery come from Wikimedia Commons. The app ships a small
-square preview of each (in `app/src/main/assets/wallpapers/`) and downloads the full picture from
-Wikimedia only when one is chosen. Each keeps its own licence, listed here.
+The curated wallpapers in the app's wallpaper carousel (a long press on an empty part of the home
+screen) come from Wikimedia Commons. The app ships a small square preview of each (in
+`app/src/main/assets/wallpapers/`) and downloads the full picture from Wikimedia only when one is
+chosen. Each keeps its own licence, listed here.
 
 
 ## Space

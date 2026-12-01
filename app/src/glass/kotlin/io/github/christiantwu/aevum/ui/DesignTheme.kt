@@ -4,8 +4,10 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import io.github.christiantwu.aevum.data.Prefs
 import io.github.christiantwu.aevum.icons.IconStyle
+import io.github.christiantwu.aevum.icons.IconTheme
 
 // Vitrum's skin: always light-on-dark, the accent taken from the wallpaper.
 
@@ -16,9 +18,23 @@ internal fun skinIsDark(): Boolean = true
 @Composable
 internal fun rememberSkin(scheme: ColorScheme, dark: Boolean, prefs: Prefs): Skin {
     val glassIcons = prefs.glassIcons
+    val iconTheme = prefs.iconTheme
+    val context = LocalContext.current
     // Shared code relies on this skin being dark, and on iconAccent and iconQuiet being the same
     // style (the category folders draw iconQuiet). Change either and give those places a hook.
-    return remember(scheme, dark, glassIcons) {
+    return remember(scheme, dark, glassIcons, iconTheme) {
+        // Wallpaper icons take AOSP's own pair for themed icons in the dark, read with the scheme,
+        // which is rebuilt whenever the palette can have changed. The plate is opaque under the
+        // rim. Outside Wallpaper the style holds no colour, so a new palette re-renders nothing.
+        val wallpaper = iconTheme == IconTheme.Wallpaper
+        val plate = if (wallpaper) context.getColor(android.R.color.system_accent2_800) else 0
+        val icons = IconStyle(
+            theme = iconTheme,
+            plateTop = plate,
+            plateBottom = plate,
+            glyph = if (wallpaper) context.getColor(android.R.color.system_accent1_200) else 0,
+            glassRim = glassIcons,
+        )
         Skin(
             dark = true,
             surface = Color(0xFF14171C),
@@ -30,6 +46,8 @@ internal fun rememberSkin(scheme: ColorScheme, dark: Boolean, prefs: Prefs): Ski
             onPill = Color.White,
             pillSelected = Color.White.copy(alpha = 0.42f),
             onPillSelected = Color.White,
+            chosen = Color.White.copy(alpha = 0.92f),
+            onChosen = Color(0xFF14161B),
             onSurface = Color.White,
             accent = scheme.primary,
             onAccent = scheme.onPrimary,
@@ -46,8 +64,8 @@ internal fun rememberSkin(scheme: ColorScheme, dark: Boolean, prefs: Prefs): Ski
             shadowAlpha = 0f,
             glowAlpha = 0f,
             homeDim = 0f,
-            iconAccent = if (glassIcons) IconStyle(glassRim = true) else IconStyle.Plain,
-            iconQuiet = if (glassIcons) IconStyle(glassRim = true) else IconStyle.Plain,
+            iconAccent = icons,
+            iconQuiet = icons,
         )
     }
 }

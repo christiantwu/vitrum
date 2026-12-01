@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -17,12 +16,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
-// The full-screen pickers (widgets, wallpapers) in Vitrum: glass sheets over the wallpaper.
+// The full-screen widget picker in Vitrum: a glass sheet over the wallpaper.
 
 @Composable
 internal fun PickerSheetBackdrop(frosted: ImageBitmap?, top: Dp) {
@@ -53,20 +50,7 @@ internal fun Modifier.pickerSheetList(frosted: ImageBitmap?, top: Dp): Modifier 
 
 internal fun pickerListTop(frosted: ImageBitmap?, top: Dp): Dp = if (frosted != null) 24.dp else top + 20.dp
 
-/** A wallpaper collection's name. */
-@Composable
-internal fun CollectionHeading(collection: String) {
-    Text(
-        collection,
-        color = skin.onSurface.copy(alpha = 0.85f),
-        fontSize = 16.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 0.sp,
-        modifier = Modifier.padding(top = 14.dp, bottom = 2.dp, start = 4.dp),
-    )
-}
-
-/** A field or card on a picker sheet: a light plate of glass. [fill] is Material You's. */
+/** A field or card on a picker sheet, or a bar on the studio's: a light plate of glass. [fill] is Material You's. */
 internal fun Modifier.sheetPlate(shape: Shape, fill: Color): Modifier = glassPlate(shape)
 
 /**

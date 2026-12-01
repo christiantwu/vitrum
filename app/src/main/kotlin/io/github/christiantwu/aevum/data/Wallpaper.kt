@@ -69,6 +69,14 @@ class WallpaperStore(private val context: Context) {
     private val _frosted = MutableStateFlow<ImageBitmap?>(null)
     val frosted: StateFlow<ImageBitmap?> = _frosted
 
+    /**
+     * Which of the curated pictures [bitmap] is, or null for anything else: the user's own photo,
+     * one taken over from the other Aevum app, or none at all. It changes in the same moment as
+     * the picture, so nothing can show one picture under the other's name.
+     */
+    private val _curatedId = MutableStateFlow(if (file.exists()) prefs.getString(KEY_CURATED, null) else null)
+    val curatedId: StateFlow<String?> = _curatedId
+
     init {
         scope.launch {
             noteBuiltInScreens()
@@ -202,20 +210,21 @@ class WallpaperStore(private val context: Context) {
     }
 
     /** A photo the user picked: decoded first, so its stored rotation is applied. */
-    suspend fun set(uri: Uri): Boolean = set(ImageDecoder.createSource(context.contentResolver, uri), original = null)
+    suspend fun set(uri: Uri): Boolean = set(ImageDecoder.createSource(context.contentResolver, uri), original = null, curatedId = null)
 
     /**
      * A downloaded picture, already upright: the system is given the file itself (re-encoding a
-     * large bitmap for it takes seconds), and only Aevum's smaller copy is decoded.
+     * large bitmap for it takes seconds), and only Aevum's smaller copy is decoded. [curatedId]
+     * names it when it is one of the curated pictures.
      */
-    suspend fun set(file: File): Boolean = set(ImageDecoder.createSource(file), original = file)
+    suspend fun set(file: File, curatedId: String? = null): Boolean = set(ImageDecoder.createSource(file), original = file, curatedId)
 
     /**
      * The system gets the picture at up to [SYSTEM_DIMENSION] on its long side (or [original]
      * untouched), so it stays sharp on every screen; Aevum's own copy, which glass blurs anyway,
      * is kept at [MAX_DIMENSION].
      */
-    private suspend fun set(source: ImageDecoder.Source, original: File?): Boolean = withContext(Dispatchers.IO) {
+    private suspend fun set(source: ImageDecoder.Source, original: File?, curatedId: String?): Boolean = withContext(Dispatchers.IO) {
         val gen = generation.incrementAndGet()
         val limit = if (original != null) MAX_DIMENSION else SYSTEM_DIMENSION
         var originalWidth = 0
@@ -241,7 +250,11 @@ class WallpaperStore(private val context: Context) {
                 }
             }.getOrDefault(0)
             // A new picture: its colours are noted on the next check, once Android has them.
-            if (gen == generation.get()) prefs.edit().putInt(KEY_ID, id).remove(KEY_COLORS).apply()
+            if (gen == generation.get()) {
+                val edit = prefs.edit().putInt(KEY_ID, id).remove(KEY_COLORS)
+                if (curatedId != null) edit.putString(KEY_CURATED, curatedId) else edit.remove(KEY_CURATED)
+                edit.apply()
+            }
         } finally {
             setting = false
         }
@@ -265,6 +278,7 @@ class WallpaperStore(private val context: Context) {
                 atomic.failWrite(stream)
                 Log.w(TAG, "could not save wallpaper copy", it)
             }
+            _curatedId.value = curatedId
             publish(copy)
         }
         true
@@ -363,7 +377,10 @@ class WallpaperStore(private val context: Context) {
                 decoded.recycle()
                 return@withContext false
             }
-            prefs.edit().putInt(KEY_ID, now).putString(KEY_COLORS, theirColors ?: colors).putBoolean(KEY_LOCK_FOLLOWS, true).apply()
+            // Which picture it is does not come across: to this app it is a picture of its own.
+            prefs.edit().putInt(KEY_ID, now).putString(KEY_COLORS, theirColors ?: colors).putBoolean(KEY_LOCK_FOLLOWS, true)
+                .remove(KEY_CURATED).apply()
+            _curatedId.value = null
             publish(decoded)
         }
         true
@@ -372,7 +389,8 @@ class WallpaperStore(private val context: Context) {
     /** Go back to whatever wallpaper the system shows; glass falls back to blur. */
     fun release() {
         val gen = generation.incrementAndGet()
-        prefs.edit().remove(KEY_ID).remove(KEY_COLORS).apply()
+        prefs.edit().remove(KEY_ID).remove(KEY_COLORS).remove(KEY_CURATED).apply()
+        _curatedId.value = null
         _bitmap.value = null
         _frosted.value = null
         scope.launch {
@@ -413,6 +431,7 @@ class WallpaperStore(private val context: Context) {
         const val KEY_SCREEN_LONG = "largest_screen_long"
         const val TAG = "AevumWallpaper"
         const val KEY_LOCK_FOLLOWS = "lock_follows_home"
+        const val KEY_CURATED = "curated_id"
         const val BOTH_SCREENS = WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK
 
         // In eighth-scale pixels; three passes of this are roughly a 40px Gaussian at full size.

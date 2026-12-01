@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
@@ -36,13 +37,35 @@ internal fun PageMark(here: Boolean, leftPage: Boolean) {
     )
 }
 
-/** A folder's face at rest: lensed, in the icon's own shape (the lens bends along the nearest rounded square). */
+/**
+ * A folder's face at rest: lensed, in the icon's own shape (the lens bends along the nearest
+ * rounded square). [grow], when given, is how much larger than that it is drawn, read while
+ * drawing: an app is held over it.
+ */
 @Composable
-internal fun Modifier.folderGlyphPlate(): Modifier {
+internal fun Modifier.folderGlyphPlate(grow: (() -> Float)? = null): Modifier {
     val env = LocalAevum.current
     val tint = Color.White.copy(alpha = (0.24f * glassTintScale(env.prefs.glassClarity)).coerceIn(0.06f, 0.72f))
     val lens = remember(env.prefs.iconShape) { env.prefs.iconShape.lensShape() }
-    return clip(rememberIconMask()).lensedPlate(shape = { lens }, tint = { tint })
+    val sized = if (grow == null) {
+        this
+    } else {
+        graphicsLayer {
+            val s = grow()
+            scaleX = s
+            scaleY = s
+        }
+    }
+    return sized.clip(rememberIconMask()).lensedPlate(
+        shape = { lens },
+        tint = {
+            // Asked for here so the lens is drawn again each frame the plate grows or closes: a
+            // layer scaling does not redraw what is in it, and the wallpaper in the plate would
+            // stretch with it instead of staying where it is on the screen.
+            grow?.invoke()
+            tint
+        },
+    )
 }
 
 /** What the open plate's tint deepens to, behind its labels. */

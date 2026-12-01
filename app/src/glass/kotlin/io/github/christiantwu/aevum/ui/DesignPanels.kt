@@ -106,6 +106,7 @@ import androidx.compose.ui.unit.sp
 import io.github.christiantwu.aevum.LocalAevum
 import io.github.christiantwu.aevum.data.AppCategory
 import io.github.christiantwu.aevum.data.AppEntry
+import io.github.christiantwu.aevum.icons.IconStyle
 import io.github.christiantwu.aevum.data.Categories
 import io.github.christiantwu.aevum.data.ProfileKind
 import io.github.christiantwu.aevum.data.SpotlightPermissions
@@ -137,7 +138,7 @@ internal fun SearchPanel(
     onRefreshPermissions: () -> Unit,
     perRow: Int,
     onLaunch: (AppEntry, Rect) -> Unit,
-    onLongPress: (AppEntry, Rect) -> Unit,
+    onLongPress: (AppEntry, Rect, IconStyle) -> Unit,
     onAppInfo: (AppEntry, Rect) -> Unit,
     hasWidgets: (AppEntry) -> Boolean,
     onWidgets: (AppEntry) -> Unit,
@@ -470,10 +471,11 @@ private fun ResultRow(
     app: AppEntry,
     highlighted: Boolean,
     onLaunch: (AppEntry, Rect) -> Unit,
-    onLongPress: (AppEntry, Rect) -> Unit,
+    onLongPress: (AppEntry, Rect, IconStyle) -> Unit,
     onBounds: (Rect) -> Unit,
 ) {
     var bounds by remember { mutableStateOf(Rect.Zero) }
+    val style = skin.iconAccent
     Row(
         Modifier
             .fillMaxWidth()
@@ -482,7 +484,7 @@ private fun ResultRow(
             .background(if (highlighted) skin.onSurface.copy(alpha = 0.10f) else Color.Transparent)
             .combinedClickable(
                 onClick = { onLaunch(app, bounds) },
-                onLongClick = { onLongPress(app, bounds) },
+                onLongClick = { onLongPress(app, bounds, style) },
             )
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -493,7 +495,7 @@ private fun ResultRow(
                 onBounds(bounds)
             },
         ) {
-            IconImage(app, 40.dp)
+            IconImage(app, 40.dp, style = style)
         }
         Spacer(Modifier.width(14.dp))
         Text(app.label, color = skin.onSurface, fontSize = 16.sp, maxLines = 1)
@@ -550,7 +552,7 @@ internal fun DrawerPanel(
     onOpenCategory: (OpenCategoryFolder) -> Unit,
     onCategoryMenu: (AppCategory, Rect) -> Unit,
     onLaunch: (AppEntry, Rect) -> Unit,
-    onLongPress: (AppEntry, Rect) -> Unit,
+    onLongPress: (AppEntry, Rect, IconStyle) -> Unit,
 ) {
     val env = LocalAevum.current
     val height = LocalWindowInfo.current.containerSize.height.toFloat()

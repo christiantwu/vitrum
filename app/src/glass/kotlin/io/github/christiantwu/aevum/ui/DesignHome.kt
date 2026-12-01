@@ -62,10 +62,16 @@ internal class HomeGlass(
     val wallpaper: LayerBackdrop,
     val scene: LayerBackdrop,
     val all: Backdrop,
+    /** The studio's carousel picture while the preview shows one (not in Home settings), for the lensed plates. */
+    val candidate: () -> ImageBitmap?,
 )
 
+/**
+ * [studio] puts the picture its carousel is on into the wallpaper the glass looks through, so the
+ * dock and the folders in its small home screen show what that picture would look like under them.
+ */
 @Composable
-internal fun rememberHomeGlass(wallpaper: ImageBitmap?, search: RevealState): HomeGlass {
+internal fun rememberHomeGlass(wallpaper: ImageBitmap?, search: RevealState, studio: StudioState): HomeGlass {
     // Wallpaper pixels live ONLY inside wallpaperBackdrop's offscreen layer (never drawn onto the
     // Activity window), so the real Android system wallpaper always shows through seamlessly with
     // zero crop/zoom shift during swipe-home transitions.
@@ -80,6 +86,10 @@ internal fun rememberHomeGlass(wallpaper: ImageBitmap?, search: RevealState): Ho
             dstOffset = IntOffset(((size.width - w) / 2f).roundToInt(), ((size.height - h) / 2f).roundToInt()),
             dstSize = IntSize(w.roundToInt(), h.roundToInt()),
         )
+        // As the preview draws it, fading with it. Asked first whether there is one, so that with
+        // none this is recorded once, as it always was, and not again for every frame of the
+        // studio's sheet growing.
+        if (studio.showsCandidate) drawStudioCandidate(studio, 1f - studio.grow)
     }
     val sceneBackdrop = rememberLayerBackdrop()
     // Dimming for glass search lives in its own 1-rect canvas backdrop rather than inside
@@ -89,14 +99,23 @@ internal fun rememberHomeGlass(wallpaper: ImageBitmap?, search: RevealState): Ho
         if (dim > 0f) drawRect(Color.Black, alpha = dim)
     }
     val all = rememberCombinedBackdrop(wallpaperBackdrop, sceneBackdrop, searchDimBackdrop)
+    // One function for the screen's life, whatever the wallpaper: it is provided over everything,
+    // and handing down a new one would rebuild the whole home screen. Home settings gives the
+    // preview and the dock back their own wallpaper, so the glass in it lets go of the carousel's
+    // picture too; that is asked of the tap, not of the sheet's height, so the plates redraw once
+    // each way rather than on every frame of the growing.
+    val candidate = remember(studio) { { studio.candidate.takeIf { !studio.inSettings } } }
     val on = wallpaper != null
-    return remember(on, wallpaperBackdrop, sceneBackdrop, all) { HomeGlass(on, wallpaperBackdrop, sceneBackdrop, all) }
+    return remember(on, wallpaperBackdrop, sceneBackdrop, all, candidate) {
+        HomeGlass(on, wallpaperBackdrop, sceneBackdrop, all, candidate)
+    }
 }
 
 /** What glass panels on the home screen refract, while there is a wallpaper to refract. */
 internal fun homeGlassLocals(glass: HomeGlass): Array<ProvidedValue<*>> = arrayOf(
     LocalGlassBackdrop provides (if (glass.on) glass.all else null),
     LocalWallpaperBackdrop provides (if (glass.on) glass.wallpaper else null),
+    LocalLensCandidate provides glass.candidate,
 )
 
 /** The scene: everything glass can see through to, on top of the wallpaper. */

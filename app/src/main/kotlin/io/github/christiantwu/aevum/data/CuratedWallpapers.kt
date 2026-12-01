@@ -1,14 +1,23 @@
 package io.github.christiantwu.aevum.data
 
 import android.content.Context
+import android.graphics.ImageDecoder
 import android.util.Log
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import io.github.christiantwu.aevum.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -30,7 +39,7 @@ data class CuratedWallpaper(
     val width: Int,
     val height: Int,
 ) {
-    /** A small square preview shipped inside Aevum, so the gallery opens instantly and offline. */
+    /** A small square preview shipped inside Aevum, so the carousel shows every picture at once and offline. */
     val thumbnail: String get() = "file:///android_asset/wallpapers/$id.webp"
 }
 
@@ -71,15 +80,41 @@ class CuratedWallpapers(private val context: Context) {
     private val folder = File(context.cacheDir, "wallpapers")
     private val userAgent = "${context.getString(R.string.app_name)} wallpapers (Android home app)"
 
+    /**
+     * The cache holds one picture, and a download clears out every other file as it starts: a
+     * second download running beside the first would delete the first one's half-written file
+     * under it. So they take turns, the next starting only once the last has stopped writing.
+     */
+    private val cache = Mutex()
+
+    /**
+     * [wallpaper]'s square preview, decoded off the main thread straight into GPU memory, ready
+     * to be drawn as large as the home screen. Null if it cannot be read. Not kept: one is asked
+     * for each time the carousel settles on a picture, and the last two at most are on screen.
+     */
+    suspend fun preview(wallpaper: CuratedWallpaper): ImageBitmap? = withContext(Dispatchers.IO) {
+        // A device that will not hand out GPU memory for it gets an ordinary bitmap, uploaded once.
+        val decoded = decodePreview(wallpaper, ImageDecoder.ALLOCATOR_HARDWARE) ?: decodePreview(wallpaper, ImageDecoder.ALLOCATOR_SOFTWARE)
+        if (decoded == null) Log.w(TAG, "could not read the preview of ${wallpaper.id}")
+        decoded?.asImageBitmap()
+    }
+
+    private fun decodePreview(wallpaper: CuratedWallpaper, allocator: Int) = runCatching {
+        val source = ImageDecoder.createSource(context.assets, "wallpapers/${wallpaper.id}.webp")
+        ImageDecoder.decodeBitmap(source) { decoder, _, _ -> decoder.allocator = allocator }
+    }.getOrNull()
+
     /** Fetches [wallpaper] into the cache, reporting progress; a finished download is reused. */
-    fun download(wallpaper: CuratedWallpaper): Flow<WallpaperDownload> = flow {
+    fun download(wallpaper: CuratedWallpaper): Flow<WallpaperDownload> = flow { cache.withLock { fetch(wallpaper) } }.flowOn(Dispatchers.IO)
+
+    private suspend fun FlowCollector<WallpaperDownload>.fetch(wallpaper: CuratedWallpaper) {
         folder.mkdirs()
         val done = File(folder, "${wallpaper.id}.img")
-        // Only the picture being looked at is kept: browsing all fifty must not leave fifty behind.
+        // Only the picture being fetched is kept: trying all fifty must not leave fifty behind.
         folder.listFiles()?.filter { it != done }?.forEach { it.delete() }
         if (done.exists() && done.length() > 0) {
             emit(WallpaperDownload.Done(done))
-            return@flow
+            return
         }
         if (done.exists()) done.delete()
         val part = File(folder, "${wallpaper.id}.part")
@@ -99,6 +134,9 @@ class CuratedWallpapers(private val context: Context) {
                     part.outputStream().use { output ->
                         val buffer = ByteArray(64 * 1024)
                         while (true) {
+                            // Given up on: noticed after every read, not only at the next whole
+                            // percent, which a server that sends no length never reaches.
+                            currentCoroutineContext().ensureActive()
                             val n = input.read(buffer)
                             if (n < 0) break
                             output.write(buffer, 0, n)
@@ -130,7 +168,7 @@ class CuratedWallpapers(private val context: Context) {
             Log.w(TAG, "could not download ${wallpaper.id}", failure)
             emit(WallpaperDownload.Failed(failure?.message?.takeIf { it.endsWith(".") } ?: "Could not reach Wikimedia. Check the connection and try again."))
         }
-    }.flowOn(Dispatchers.IO)
+    }
 
     /** Once set, the wallpaper lives in [WallpaperStore]; the download is not kept. */
     fun discard(wallpaper: CuratedWallpaper) {

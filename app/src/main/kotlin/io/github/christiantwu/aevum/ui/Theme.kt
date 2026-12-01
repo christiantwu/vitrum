@@ -52,6 +52,9 @@ class Skin(
     val onPill: Color,
     val pillSelected: Color,
     val onPillSelected: Color,
+    /** The selected segment, tab or tile in a control, and what is written on it. */
+    val chosen: Color,
+    val onChosen: Color,
     /** Text and glyphs on any of the above. Fade it with alpha for secondary text. */
     val onSurface: Color,
     val accent: Color,

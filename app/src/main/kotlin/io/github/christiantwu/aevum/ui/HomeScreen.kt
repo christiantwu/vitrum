@@ -200,7 +200,11 @@ fun HomeScreen(
     var query by remember { mutableStateOf("") }
 
     val apps by env.repo.apps.collectAsStateWithLifecycle()
-    val appsByKey = remember(apps) { apps.associateBy { it.key } }
+    // Websites and other shortcuts pinned from another app: on the home screen as apps are, and
+    // nowhere else, so the launcher, search and categories go on listing apps alone.
+    val pinned by env.repo.pinned.collectAsStateWithLifecycle()
+    val homeApps = remember(apps, pinned) { apps + pinned.entries }
+    val appsByKey = remember(homeApps) { homeApps.associateBy { it.key } }
     val layout by env.home.layout.collectAsStateWithLifecycle()
     val wallpaper by env.wallpaper.bitmap.collectAsStateWithLifecycle()
     val categories by env.categories.state.collectAsStateWithLifecycle()
@@ -349,14 +353,14 @@ fun HomeScreen(
     // before, or none: none is taken meanwhile, and one taken before a prewarm finished is not used.
     var iconsWarming by remember { mutableStateOf(true) }
     var iconsWarmed by remember { mutableIntStateOf(0) }
-    LaunchedEffect(apps, iconShape, iconPx, iconStyles, faceKeys, facePx) {
+    LaunchedEffect(homeApps, iconShape, iconPx, iconStyles, faceKeys, facePx) {
         // Not reset when cancelled: the prewarm that replaces this one sets it again at once.
         iconsWarming = true
         // In the studio a slider passes through several sizes in a second; only the one it stops
         // on is worth rendering every app for. The icons on screen draw their own meanwhile.
         if (studio.active) delay(350)
-        env.icons.prewarm(apps, iconShape, iconPx, iconStyles)
-        env.icons.prewarm(apps.filter { it.key in faceKeys }, iconShape, facePx, listOf(faceStyle))
+        env.icons.prewarm(homeApps, iconShape, iconPx, iconStyles)
+        env.icons.prewarm(homeApps.filter { it.key in faceKeys }, iconShape, facePx, listOf(faceStyle))
         // Only once the new icons are ready: until then the old ones stand in for them.
         env.icons.retain(iconShape, liveStyles)
         iconsWarmed++
@@ -1134,7 +1138,9 @@ fun HomeScreen(
                         add(MenuEntry(label, icon = icon, iconBleeds = themed) { onShortcut(sc, menu.anchor) })
                     }
                     val source = menu.source
-                    if (entry != null) {
+                    // A pinned shortcut is not an app: its details and "Uninstall" would be those
+                    // of the browser it came from. It can only be removed from the home screen.
+                    if (entry != null && entry.pinned == null) {
                         val first = size
                         // From the launcher or search, while it is arranged by category. Never for
                         // Private Space: nothing Aevum keeps should say what is in it.

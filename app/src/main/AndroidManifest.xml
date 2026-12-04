@@ -54,6 +54,22 @@
             </intent-filter>
         </activity>
 
+        <!-- Asks before another app's shortcut (a website from a browser's "Add to Home screen")
+             goes on the home screen. Android sends the request to the default home app only, and
+             what it holds is checked with Android before anything is added, so a made-up request
+             from another app adds nothing. Translucent, so the app that asked stays in view. -->
+        <activity
+            android:name=".PinActivity"
+            android:autoRemoveFromRecents="true"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode|fontScale|layoutDirection|locale"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:theme="@style/Theme.Aevum.Prompt">
+            <intent-filter>
+                <action android:name="android.content.pm.action.CONFIRM_PIN_SHORTCUT" />
+            </intent-filter>
+        </activity>
+
         <!-- Hands this app's setup to the other Aevum app only: SetupProvider checks that the caller
              is that app and signed with this app's key. No custom permission, so builds signed with
              different keys still install side by side. -->

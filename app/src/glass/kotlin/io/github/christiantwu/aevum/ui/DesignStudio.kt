@@ -84,4 +84,11 @@ private val GlassTab = StudioTabSpec("Glass", StudioGlyphs.Drop) {
         )
     }
     IconThemeRow(LabelWidth)
+    // Where search comes from when the home screen is pulled down: out of the camera, or as one
+    // panel for anyone who would rather it did not.
+    StudioSegmentsRow("Search", LabelWidth, SearchArrivals, if (prefs.searchAsPanel) 1 else 0) {
+        prefs.searchAsPanel = it == 1
+    }
 }
+
+private val SearchArrivals = listOf("Camera", "Panel")

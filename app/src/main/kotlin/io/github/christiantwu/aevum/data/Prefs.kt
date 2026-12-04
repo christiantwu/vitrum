@@ -127,6 +127,19 @@ class Prefs(context: Context) {
             prefs.edit().putBoolean("glass_icons", value).apply()
         }
 
+    private var _searchAsPanel by mutableStateOf(prefs.getBoolean("search_as_panel", false))
+
+    /**
+     * Vitrum only: search comes down as one panel, the field and its suggestions together, where
+     * it otherwise grows out of the camera. Aevum never reads it.
+     */
+    var searchAsPanel: Boolean
+        get() = _searchAsPanel
+        set(value) {
+            _searchAsPanel = value
+            prefs.edit().putBoolean("search_as_panel", value).apply()
+        }
+
     private var _glassClarity by mutableFloatStateOf(prefs.getFloat("glass_clarity", 0.5f))
 
     /**

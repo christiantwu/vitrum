@@ -15,6 +15,7 @@ import android.graphics.RectF
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import android.window.SplashScreen
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -42,6 +43,9 @@ class MainActivity : ComponentActivity() {
 
     /** Home pressed from somewhere else: leave the feed page if that was where the user left. */
     private var homeArrivals by mutableIntStateOf(0)
+
+    /** The [AppEntry.key] of what was opened last, so an app closing goes back into that icon. */
+    private var lastLaunched: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -104,6 +108,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Pinned shortcuts can be read only by the default home app, which Aevum may have become
+        // since it last looked.
+        env.repo.refreshPinned()
         centerWallpaper()
         // Changed in Settings or another app while Aevum was away: its copy no longer matches.
         env.wallpaper.checkStillOurs()
@@ -249,6 +256,10 @@ class MainActivity : ComponentActivity() {
             val display = windowManager.currentWindowMetrics.bounds
             env.homeIcons.values
                 .filter { (entry, _) -> entry.component.packageName == component.packageName && entry.user == user }
+                // A browser may be on the home screen several times over, as itself and as each
+                // website pinned from it: the app goes back into the icon it was opened from, and
+                // failing that into its own before a website's.
+                .sortedBy { (entry, _) -> if (entry.key == lastLaunched) 0 else if (entry.pinned == null) 1 else 2 }
                 .map { (_, position) -> position.bounds() }
                 .firstOrNull { rect ->
                     !rect.isEmpty &&
@@ -280,8 +291,14 @@ class MainActivity : ComponentActivity() {
 
     private fun launch(entry: AppEntry, bounds: Rect, source: String) {
         val (sourceBounds, options) = launchOptions(bounds)
-        env.repo.launch(entry, sourceBounds, options)
-        env.usage.record(entry, source)
+        val opened = env.repo.launch(entry, sourceBounds, options)
+        lastLaunched = entry.key
+        if (entry.pinned == null) {
+            env.usage.record(entry, source)
+        } else if (!opened) {
+            // Its app has withdrawn it, or was told to forget its sites. Said, so a tap is not met with nothing.
+            Toast.makeText(this, "${entry.label} is no longer available", Toast.LENGTH_SHORT).show()
+        }
     }
 
     /** Stories open in whatever the user's browser is. */

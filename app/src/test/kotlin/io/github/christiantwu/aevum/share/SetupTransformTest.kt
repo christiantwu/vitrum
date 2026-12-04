@@ -16,6 +16,8 @@ import io.github.christiantwu.aevum.data.SETUP_OFFER_DONE
 import io.github.christiantwu.aevum.data.StackWidget
 import io.github.christiantwu.aevum.data.WidgetItem
 import io.github.christiantwu.aevum.data.mergeLaunchLogs
+import io.github.christiantwu.aevum.data.pinnedKey
+import io.github.christiantwu.aevum.data.pinnedKeys
 import io.github.christiantwu.aevum.icons.IconTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,6 +38,42 @@ class SetupTransformTest {
 
     private fun HomeLayout.appKeys(): List<String> =
         (desktop.map { it.item } + dock).flatMap { if (it is FolderItem) it.apps else listOf(it) }.filterIsInstance<AppItem>().map { it.appKey }
+
+    @Test fun `shortcuts pinned in the other app do not come along`() {
+        val site = pinnedKey("org.mozilla.firefox", "https://news.example/", 0)
+        val theirs = HomeLayout(
+            desktop = listOf(
+                Placed(AppItem(1, maps), 0, 0, 0),
+                Placed(AppItem(2, site), 0, 1, 0),
+                Placed(FolderItem(3, "Tools", listOf(AppItem(4, clock), AppItem(5, site))), 0, 2, 0),
+            ),
+            dock = listOf(AppItem(6, site)),
+            nextId = 7,
+        )
+        assertEquals(listOf(maps, clock), theirs.forCopyInto(glass, HomeLayout()).appKeys())
+    }
+
+    @Test fun `a shortcut pinned here as well keeps its place in the copy, and the rest go`() {
+        val news = pinnedKey("org.mozilla.firefox", "https://news.example/", 0)
+        val mail = pinnedKey("org.mozilla.firefox", "https://mail.example/", 0)
+        val workNews = pinnedKey("org.mozilla.firefox", "https://news.example/", 10)
+        val here = HomeLayout(desktop = listOf(Placed(AppItem(1, news), 0, 3, 3), Placed(AppItem(2, clock), 0, 0, 0)), nextId = 3)
+        val theirs = HomeLayout(
+            desktop = listOf(
+                Placed(AppItem(1, maps), 0, 0, 0),
+                Placed(AppItem(2, news), 0, 1, 0),
+                Placed(FolderItem(3, "Sites", listOf(AppItem(4, mail), AppItem(5, workNews), AppItem(6, news))), 0, 2, 0),
+            ),
+            dock = listOf(AppItem(7, mail)),
+            nextId = 8,
+        )
+        val copied = theirs.forCopyInto(glass, here)
+        assertEquals(listOf(maps, news, news), copied.appKeys())
+        assertEquals(setOf(news), copied.pinnedKeys)
+        assertTrue(copied.dock.isEmpty())
+        // What leaves the home screen is given back to Android; the one kept is not among it.
+        assertTrue((here.pinnedKeys - copied.pinnedKeys).isEmpty())
+    }
 
     @Test fun `this app's own icons leave the home screen, dock and folders, in every profile`() {
         val layout = HomeLayout(

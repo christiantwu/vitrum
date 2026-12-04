@@ -39,7 +39,8 @@ import kotlin.math.roundToInt
 // camera, and the left page frosts the wallpaper.
 
 internal fun RevealState.useSearchMotion() {
-    // The glass search morphs out of the camera and back into it: give that time to be seen.
+    // The glass search morphs out of the camera and back into it, or grows as it comes down as
+    // one panel: give either time to be seen.
     stiffness = 170f
     // Glass search bounces as it arrives and stretches if you keep pulling, like the iPhone's.
     // Springy enough for one clear bounce past rest, damped enough that there is no second.

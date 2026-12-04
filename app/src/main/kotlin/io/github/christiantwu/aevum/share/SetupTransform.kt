@@ -8,14 +8,19 @@ import io.github.christiantwu.aevum.data.HomeItem
 import io.github.christiantwu.aevum.data.HomeLayout
 import io.github.christiantwu.aevum.data.PLACEHOLDER_WIDGET_ID
 import io.github.christiantwu.aevum.data.WidgetItem
+import io.github.christiantwu.aevum.data.pinnedKeys
+import io.github.christiantwu.aevum.data.withoutPins
 
 // The other Aevum app's setup, made ready to be this one's. Pure, so the rules can be tested.
 
 /**
  * The other app's home screen for this one. This app's own icons go: each app hides itself, so
- * they would be invisible occupied cells. A widget belongs to the app that hosts it, so widgets
- * keep their place and size but arrive as placeholders to add again, except a widget already bound
- * here as the same item, from the same provider and profile, which keeps its binding.
+ * they would be invisible occupied cells. So do shortcuts pinned there (a website added from a
+ * browser): one is pinned to the home app that was asked, and no other may open it. One already
+ * on this app's home screen is pinned here as well, and stays. A widget
+ * belongs to the app that hosts it, so widgets keep their place and size but arrive as
+ * placeholders to add again, except a widget already bound here as the same item, from the same
+ * provider and profile, which keeps its binding.
  */
 internal fun HomeLayout.forCopyInto(packageName: String, current: HomeLayout): HomeLayout {
     fun own(app: AppItem) = app.appKey.startsWith("$packageName/")
@@ -33,7 +38,7 @@ internal fun HomeLayout.forCopyInto(packageName: String, current: HomeLayout): H
     return copy(
         desktop = desktop.mapNotNull { placed -> strip(placed.item)?.let { placed.copy(item = it) } },
         dock = dock.mapNotNull(::strip),
-    ).normalized()
+    ).withoutPins(held = current.pinnedKeys).normalized()
 }
 
 /** The other app's categories, without this app's own entries (in any profile), and without categories left empty. */

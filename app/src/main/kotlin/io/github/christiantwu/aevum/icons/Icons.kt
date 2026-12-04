@@ -259,7 +259,7 @@ class IconCache(private val context: Context, private val repo: AppRepository) {
     }
 
     private fun draw(entry: AppEntry, key: Key): ImageBitmap? {
-        val drawable = repo.activityInfo(entry)?.getIcon(densityDpi) ?: return null
+        val drawable = repo.icon(entry, densityDpi) ?: return null
         val bitmap = render(drawable, key.shape, key.sizePx, key.style) {
             analyses.getOrPut(entry.key to key.shape) {
                 analysisOf(drawable, key.shape).also { Log.d(TAG, "${entry.key}\t${key.shape}\t$it") }

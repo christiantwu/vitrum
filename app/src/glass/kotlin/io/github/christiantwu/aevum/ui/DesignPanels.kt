@@ -1,7 +1,6 @@
 package io.github.christiantwu.aevum.ui
 
 import android.content.pm.ShortcutInfo
-import android.graphics.RectF
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -28,7 +27,6 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
@@ -62,34 +60,32 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -103,6 +99,15 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.graphics.RectF
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.ui.unit.Dp
 import io.github.christiantwu.aevum.LocalAevum
 import io.github.christiantwu.aevum.data.AppCategory
 import io.github.christiantwu.aevum.data.AppEntry
@@ -149,15 +154,168 @@ internal fun SearchPanel(
     /** Where the top app's row is, for Go to open it from there. */
     onFirstResultBounds: (Rect) -> Unit,
 ) {
-    // Liquid glass: the field grows out of the camera cutout, the way the iPhone's search grows out
-    // of its Dynamic Island. A black shape the size of the hole widens into a dark pill, drops and
-    // deepens into the field, then clears into glass as its text comes into focus; the icon bed
-    // zooms in beneath it. Every stage is a function of the pull, so the finger drives it all and
-    // closing plays it backwards, back into the camera.
-    val view = LocalView.current
+    // Liquid glass, arriving one of two ways. From the camera, to begin with: the field grows out
+    // of the cutout the way the iPhone's search grows out of its Dynamic Island, and the bed of
+    // suggestions zooms in beneath it. Or, chosen on the Glass tab, the two as one panel that
+    // comes down together, for anyone who would rather not have the camera in it. Either way every
+    // stage is a function of the pull, so the finger drives it all and closing plays it backwards.
     val density = LocalDensity.current
     val container = LocalWindowInfo.current.containerSize
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
+    // Both panels are lensed glass drawn in one pass (Modifier.lensedPlate) over the wallpaper,
+    // darkened as the screen behind them is: the home screen's icons have faded by then, so the
+    // wallpaper is what is behind. (Live-blurring the home scene, re-recorded every frame of the
+    // pull, dropped frames.)
+    val searchDim: () -> Float = { 0.35f * state.progress.coerceIn(0f, 1f) }
+    // The panels' tint follows the transparency slider, as every glass panel's does.
+    val panelTint = PanelTint.copy(alpha = (PanelTint.alpha * glassTintScale(LocalAevum.current.prefs.glassClarity)).coerceAtMost(0.85f))
+    val settledOpen by remember(state) { derivedStateOf { state.settled && state.progress > 0.5f } }
+    val imeBottom = if (settledOpen || query.isNotEmpty()) {
+        keyboardBottom()
+    } else {
+        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    }
+    val maxBedHeight = (with(density) { container.height.toDp() } - statusTop - 12.dp - 56.dp - 24.dp - imeBottom)
+        .coerceAtLeast(180.dp)
+    val field: @Composable RowScope.() -> Unit = { SearchFieldContent(query, onQueryChange, focus, onGo) }
+    val bed: @Composable ColumnScope.() -> Unit = {
+        SearchBedContent(
+            query, results, suggestions, spotlight, permissions, onRefreshPermissions, perRow,
+            onLaunch, onLongPress, onShortcut, onClose, onFirstShortcutBounds, onFirstResultBounds,
+        )
+    }
+    if (LocalAevum.current.prefs.searchAsPanel) {
+        SearchAsPanel(state, statusTop, maxBedHeight, panelTint, searchDim, field, bed)
+    } else {
+        SearchFromCamera(state, statusTop, maxBedHeight, panelTint, searchDim, field, bed)
+    }
+}
+
+/** What is in the search field: the glyph, the words being typed, and a cross to clear them. */
+@Composable
+private fun RowScope.SearchFieldContent(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    focus: FocusRequester,
+    onGo: () -> Unit,
+) {
+    SearchGlyph()
+    Spacer(Modifier.width(12.dp))
+    BasicTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = Modifier.weight(1f).focusRequester(focus),
+        singleLine = true,
+        textStyle = TextStyle(color = skin.onSurface, fontSize = 18.sp),
+        cursorBrush = SolidColor(skin.onSurface),
+        keyboardOptions = KeyboardOptions(
+            capitalization = KeyboardCapitalization.None,
+            autoCorrectEnabled = false,
+            imeAction = ImeAction.Go,
+            // The pull gesture drives the keyboard; focus alone must not pop it up.
+            // (Changing this while focused restarts the keyboard's connection.)
+            showKeyboardOnFocus = false,
+        ),
+        keyboardActions = KeyboardActions(onGo = { onGo() }),
+        decorationBox = { field ->
+            Box {
+                if (query.isEmpty()) Text("Search apps, contacts, files...", color = skin.onSurface.copy(alpha = 0.6f), fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                field()
+            }
+        },
+    )
+    if (query.isNotEmpty()) {
+        val clearInk = skin.onSurface.copy(alpha = 0.85f)
+        Box(
+            Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.14f))
+                .clickable { onQueryChange("") }
+                .semantics { contentDescription = "Clear search" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.size(12.dp)) {
+                drawLine(clearInk, Offset.Zero, Offset(size.width, size.height), 2.dp.toPx(), StrokeCap.Round)
+                drawLine(clearInk, Offset(size.width, 0f), Offset(0f, size.height), 2.dp.toPx(), StrokeCap.Round)
+            }
+        }
+    }
+}
+
+/** What is on the bed under the field: suggestions until something is typed, then what was found. */
+@Composable
+private fun ColumnScope.SearchBedContent(
+    query: String,
+    results: List<AppEntry>,
+    suggestions: List<AppEntry>,
+    spotlight: SpotlightResults,
+    permissions: SpotlightPermissions,
+    onRefreshPermissions: () -> Unit,
+    perRow: Int,
+    onLaunch: (AppEntry, Rect) -> Unit,
+    onLongPress: (AppEntry, Rect, IconStyle) -> Unit,
+    onShortcut: (ShortcutInfo, Rect) -> Unit,
+    onClose: () -> Unit,
+    onFirstShortcutBounds: (Rect) -> Unit,
+    onFirstResultBounds: (Rect) -> Unit,
+) {
+    when {
+        query.isBlank() -> {
+            SectionLabel("Suggested")
+            suggestions.chunked(perRow).forEach { row ->
+                Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    row.forEach { AppIcon(it, onLaunch, onWallpaper = false, onLongPress = onLongPress) }
+                    repeat(perRow - row.size) { Spacer(Modifier.width(76.dp)) }
+                }
+            }
+        }
+        else -> {
+            if (results.isNotEmpty()) {
+                SectionLabel("Apps")
+                Spacer(Modifier.height(4.dp))
+                results.forEachIndexed { index, app ->
+                    ResultRow(
+                        app = app,
+                        highlighted = index == 0 && spotlight.calculator == null,
+                        onLaunch = onLaunch,
+                        onLongPress = onLongPress,
+                        onBounds = { if (index == 0) onFirstResultBounds(it) },
+                    )
+                }
+            }
+            if (results.isEmpty() && !spotlight.foundOnPhone) SectionLabel("Nothing on this phone matches")
+            SpotlightSections(
+                results = spotlight,
+                onShortcut = onShortcut,
+                onActionDone = onClose,
+                onFirstShortcutBounds = onFirstShortcutBounds,
+            )
+            Spacer(Modifier.height(8.dp))
+            SpotlightPermissionStrip(permissions, onRefreshPermissions = onRefreshPermissions)
+        }
+    }
+}
+
+/**
+ * Search out of the camera: a black shape the size of the hole widens into a dark pill, drops and
+ * deepens into the field, then clears into glass as its text comes into focus; the icon bed zooms
+ * in beneath it, a beat behind. Closing plays it back into the camera.
+ */
+@Composable
+private fun SearchFromCamera(
+    state: RevealState,
+    statusTop: Dp,
+    maxBedHeight: Dp,
+    panelTint: Color,
+    searchDim: () -> Float,
+    field: @Composable RowScope.() -> Unit,
+    bed: @Composable ColumnScope.() -> Unit,
+) {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val container = LocalWindowInfo.current.containerSize
     val statusTopPx = with(density) { statusTop.toPx() }
     val fieldWidth = with(density) { minOf(container.width - 32.dp.toPx(), 560.dp.toPx()) }
     val fieldWidthDp = with(density) { fieldWidth.toDp() }
@@ -165,17 +323,9 @@ internal fun SearchPanel(
         Rect(Offset((container.width - fieldWidth) / 2f, (statusTop + 12.dp).toPx()), Size(fieldWidth, 56.dp.toPx()))
     }
     val cutoutCache = remember(view) { CutoutOriginCache() }
-
-    // Closed (or still opaque camera-black / invisible), draw no glass at all. Both panels are
-    // lensed glass drawn in one pass (Modifier.lensedPlate) over the wallpaper, darkened as the
-    // screen behind them is: the home screen's icons have faded by then, so the wallpaper is what
-    // is behind. (Live-blurring the home scene, re-recorded every frame of the pull, dropped frames.)
-    val searchDim: () -> Float = { 0.35f * state.progress.coerceIn(0f, 1f) }
-    // The panels' tint follows the transparency slider, as every glass panel's does.
-    val panelTint = PanelTint.copy(alpha = (PanelTint.alpha * glassTintScale(LocalAevum.current.prefs.glassClarity)).coerceAtMost(0.85f))
+    // Closed (or still opaque camera-black / invisible), draw no glass at all.
     val pillGlassActive by remember(state) { derivedStateOf { state.progress > 0.28f } }
     val bedGlassActive by remember(state) { derivedStateOf { state.progress > 0.35f } }
-    val settledOpen by remember(state) { derivedStateOf { state.settled && state.progress > 0.5f } }
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier
@@ -236,60 +386,10 @@ internal fun SearchPanel(
                     .padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SearchGlyph()
-                Spacer(Modifier.width(12.dp))
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    modifier = Modifier.weight(1f).focusRequester(focus),
-                    singleLine = true,
-                    textStyle = TextStyle(color = skin.onSurface, fontSize = 18.sp),
-                    cursorBrush = SolidColor(skin.onSurface),
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.None,
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Go,
-                        // The pull gesture drives the keyboard; focus alone must not pop it up.
-                        // (Changing this while focused restarts the keyboard's connection.)
-                        showKeyboardOnFocus = false,
-                    ),
-                    keyboardActions = KeyboardActions(onGo = { onGo() }),
-                    decorationBox = { field ->
-                        Box {
-                            if (query.isEmpty()) Text("Search apps, contacts, files...", color = skin.onSurface.copy(alpha = 0.6f), fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            field()
-                        }
-                    },
-                )
-                if (query.isNotEmpty()) {
-                    val clearInk = skin.onSurface.copy(alpha = 0.85f)
-                    Box(
-                        Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.14f))
-                            .clickable { onQueryChange("") }
-                            .semantics { contentDescription = "Clear search" },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Canvas(Modifier.size(12.dp)) {
-                            drawLine(clearInk, Offset.Zero, Offset(size.width, size.height), 2.dp.toPx(), StrokeCap.Round)
-                            drawLine(clearInk, Offset(size.width, 0f), Offset(0f, size.height), 2.dp.toPx(), StrokeCap.Round)
-                        }
-                    }
-                }
+                field()
             }
         }
 
-        val imeBottom = if (settledOpen || query.isNotEmpty()) {
-            keyboardBottom()
-        } else {
-            WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        }
-        val maxBedHeight = (with(density) { container.height.toDp() } - statusTop - 12.dp - 56.dp - 24.dp - imeBottom)
-            .coerceAtLeast(180.dp)
-        // The icon bed. Always composed, parked off-screen while closed: the first pull has nothing
-        // to build mid-gesture, and an invisible panel cannot swallow taps meant for the home screen.
         Column(
             Modifier
                 .align(Alignment.TopCenter)
@@ -318,47 +418,108 @@ internal fun SearchPanel(
                 .verticalScroll(rememberScrollState())
                 .padding(vertical = 16.dp, horizontal = 8.dp),
         ) {
-            when {
-                query.isBlank() -> {
-                    SectionLabel("Suggested")
-                    suggestions.chunked(perRow).forEach { row ->
-                        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                            row.forEach { AppIcon(it, onLaunch, onWallpaper = false, onLongPress = onLongPress) }
-                            repeat(perRow - row.size) { Spacer(Modifier.width(76.dp)) }
-                        }
+            bed()
+        }
+    }
+}
+
+/**
+ * Search as one panel: the field and the bed of suggestions under it come down from just above
+ * their place together, growing and clearing as they come, under one layer, so the field never
+ * leads the bed or parts from it.
+ */
+@Composable
+private fun SearchAsPanel(
+    state: RevealState,
+    statusTop: Dp,
+    maxBedHeight: Dp,
+    panelTint: Color,
+    searchDim: () -> Float,
+    field: @Composable RowScope.() -> Unit,
+    bed: @Composable ColumnScope.() -> Unit,
+) {
+    // Closed, draw no glass at all.
+    val glassActive by remember(state) { derivedStateOf { state.progress > 0.001f } }
+    Box(Modifier.fillMaxSize()) {
+        // Always composed, parked far above the screen while closed: the first pull has nothing to
+        // build mid-gesture, and an invisible panel cannot swallow taps meant for the home screen.
+        Column(
+            Modifier
+                .align(Alignment.TopCenter)
+                .padding(start = 16.dp, end = 16.dp, top = statusTop + 12.dp)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .graphicsLayer {
+                    val p = state.progress
+                    if (p <= 0.001f) {
+                        alpha = 0f
+                        translationY = -size.height - 100_000f
+                    } else {
+                        alpha = searchUnitAlpha(p)
+                        val s = searchUnitScale(p)
+                        // Past fully open it stretches: larger, a little more so downwards, and
+                        // further down the screen. A bouncy arrival passes briefly through here too.
+                        val give = searchUnitGive(p)
+                        scaleX = s * (1f + give * 0.65f)
+                        scaleY = s * (1f + give * 0.85f)
+                        // From the top, so the field keeps its place in the pair as it grows.
+                        transformOrigin = TransformOrigin(0.5f, 0f)
+                        translationY = -searchUnitRise(p) * SearchUnitRise.toPx() +
+                            (p - 1f).coerceAtLeast(0f) * 120.dp.toPx()
                     }
                 }
-                else -> {
-                    if (results.isNotEmpty()) {
-                        SectionLabel("Apps")
-                        Spacer(Modifier.height(4.dp))
-                        results.forEachIndexed { index, app ->
-                            ResultRow(
-                                app = app,
-                                highlighted = index == 0 && spotlight.calculator == null,
-                                onLaunch = onLaunch,
-                                onLongPress = onLongPress,
-                                onBounds = { if (index == 0) onFirstResultBounds(it) },
-                            )
+                // Still too faint to aim at, on the way in or out: a touch on it does nothing. A
+                // tap as search springs shut could otherwise open an app that can barely be seen.
+                .pointerInput(state) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (state.progress < SEARCH_UNIT_TOUCHABLE) event.changes.forEach { it.consume() }
                         }
                     }
-                    if (results.isEmpty() && !spotlight.foundOnPhone) SectionLabel("Nothing on this phone matches")
-                    SpotlightSections(
-                        results = spotlight,
-                        onShortcut = onShortcut,
-                        onActionDone = onClose,
-                        onFirstShortcutBounds = onFirstShortcutBounds,
+                },
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .then(
+                        if (glassActive) {
+                            Modifier.lensedPlate(shape = { PillShape }, tint = { panelTint }, dim = searchDim)
+                        } else {
+                            Modifier
+                        },
                     )
-                    Spacer(Modifier.height(8.dp))
-                    SpotlightPermissionStrip(permissions, onRefreshPermissions = onRefreshPermissions)
-                }
+                    .clip(PillShape)
+                    .padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                field()
+            }
+            Spacer(Modifier.height(12.dp))
+            // The icon bed.
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxBedHeight)
+                    .then(
+                        if (glassActive) {
+                            Modifier.lensedPlate(shape = { BedShape }, tint = { panelTint }, dim = searchDim)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 16.dp, horizontal = 8.dp),
+            ) {
+                bed()
             }
         }
     }
 }
 
 // ---------------------------------------------------------------------------------------------
-// The island morph
+// How search arrives
 // ---------------------------------------------------------------------------------------------
 
 private fun smoothstep(from: Float, to: Float, x: Float): Float {
@@ -367,6 +528,42 @@ private fun smoothstep(from: Float, to: Float, x: Float): Float {
 }
 
 private fun easeOut(t: Float): Float = 1f - (1f - t) * (1f - t) * (1f - t)
+
+/** How far above its place search starts, the field and the bed together. */
+private val SearchUnitRise = 36.dp
+
+/** How small search is as the pull begins, as a share of its full size. */
+internal const val SEARCH_UNIT_START = 0.62f
+
+/** How far open search has to be before a touch on it counts: by then it is most of the way solid. */
+internal const val SEARCH_UNIT_TOUCHABLE = 0.3f
+
+/**
+ * How large search is at pull [p], the field and the bed as one: from [SEARCH_UNIT_START], most of
+ * the way in the first half of the pull, so it answers the finger at once and eases into place.
+ * Full size at and past fully open; the stretch beyond that is [searchUnitGive].
+ */
+internal fun searchUnitScale(p: Float): Float =
+    SEARCH_UNIT_START + (1f - SEARCH_UNIT_START) * easeOut(p.coerceIn(0f, 1f))
+
+/** How solid it is: there by the middle of the pull, so what is left is only its settling in. */
+internal fun searchUnitAlpha(p: Float): Float = smoothstep(0f, 0.5f, p)
+
+/**
+ * How far above its place it still is, as a share of the whole rise: 1 as the pull begins, 0 once
+ * open and beyond. It comes down with the finger.
+ */
+internal fun searchUnitRise(p: Float): Float = 1f - easeOut(p.coerceIn(0f, 1f))
+
+/**
+ * How much it gives when pulled past fully open: nothing until then. Eased so a small overshoot (a
+ * bounce) already shows a few percent, while a long held pull tops out around a sixth larger, as on
+ * the iPhone.
+ */
+internal fun searchUnitGive(p: Float): Float {
+    val over = (p - 1f).coerceAtLeast(0f)
+    return over / (1f + 1.6f * over)
+}
 
 /**
  * Where the search field is at pull [p], growing from [origin] (the camera) to [target]. The

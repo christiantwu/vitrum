@@ -43,6 +43,15 @@ here. Both install side by side, and Vitrum can copy Aevum's setup.
   move that is blocked slides along whatever is in the way. Swipes that begin on a widget still turn
   pages and open search and the drawer, unless the widget itself scrolls that way.
 - **Adding apps.** Long-press an app in the drawer or in search and drag it onto the home screen.
+- **Websites and shortcuts.** A browser's "Add to Home screen" puts a website on the home screen,
+  and any other app's shortcut (a contact, a route) arrives the same way. Vitrum asks first, in a
+  panel over the app that asked, and adds it only on a tap, in the first free place. It is then an
+  icon like an app's: moved, put in the dock or a folder, drawn in the icon theme. Its menu has only
+  "Remove from home", since it is not an app to uninstall, and removing it gives it back to Android,
+  so adding it again asks again. How it opens is up to the browser that made it, usually in a tab
+  of that browser. A shortcut its app has taken back, or lost with its data, leaves the home screen. Shortcuts are on the home screen only, never in the launcher or
+  search, nothing from Private Space is added, and a setup copied to Aevum leaves them behind,
+  since a shortcut is pinned to the one home app that was asked.
 - **Icon menu.** A long press without a drag shows the app's own quick actions first (its
   shortcuts, with their icons; Android only gives these to the default home app), then App info,
   Uninstall and Remove from home. A menu that opens above what was pressed lists them bottom-up,
@@ -54,7 +63,9 @@ here. Both install side by side, and Vitrum can copy Aevum's setup.
   into the camera. The cutout's real outline comes from the system (`DisplayCutout.getCutoutPath`)
   and is read afresh on every pull, so after folding, unfolding or turning the phone it grows from
   wherever the camera is now, and from the middle of the top edge when the camera is not along the
-  top. The search field, the suggestions and the keyboard all track the finger, and a spring
+  top. "Search" on the Glass tab of Home settings swaps that for one panel: the field and the bed
+  of suggested apps come down from just above their place together, growing and clearing into
+  glass. The search field, the suggestions and the keyboard all track the finger, and a spring
   carries on from its release velocity; pulled past fully open, it stretches with rubber-band
   resistance and settles with a bounce. The keyboard does not bounce with it: once the finger lets
   go it only carries on the way search is going. Behind it the wallpaper stays sharp and in place, darkened
